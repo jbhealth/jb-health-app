@@ -1863,9 +1863,10 @@ function loadXpList(){
   if(_xpList) return Promise.resolve(_xpList);
   return Promise.all([
     _cpFetch(PCFG.masters,"system/pictures/pictures-manifest.json","jbh_xplist",true),
-    _cpFetch(PCFG.masters,"system/00_-_load_relatives.json","jbh_xpsyn",true)
+    _cpFetch(PCFG.masters,"system/00_-_load_relatives.json","jbh_xpsyn",true),
+    _cpFetch(PCFG.masters,"system/pictures/clips-manifest.json","jbh_xpclips",true)
   ]).then(function(a){
-      var m=a[0], rel=a[1];
+      var m=a[0], rel=a[1], cm=a[2];
       if(!m||!m.pictures) return null;
       var by={};
       m.pictures.forEach(function(r){
@@ -1883,6 +1884,13 @@ function loadXpList(){
         if(by.hasOwnProperty(n)) return n;
         var k=_xpNorm(n); return pic[syn[k]||k]||n;
       }});
+      /* Clips (James, 25 Nov 2026): where an exercise has a clip row the clip plays in
+         the frame in place of its pictures, as on client pages. No clip list, no clips. */
+      var clips={};
+      if(cm&&cm.clips) cm.clips.forEach(function(r){
+        if(r&&r.body==="figure"&&r.frame==="clip"&&r.exercise&&r.file&&r.sha256&&!clips[r.exercise]) clips[r.exercise]=r;
+      });
+      Object.defineProperty(by,"_clips",{value:clips});
       _xpList=by; return by;
     });
 }
@@ -1928,6 +1936,38 @@ function xpPicture(row){
     });
   }).catch(function(){ return null; });
 }
+/* One clip: from Cache Storage, else from the copy in masters, checked against its
+   sha256 either way. A clip that fails is simply not shown: the card keeps its pictures. */
+function xpClip(row){
+  var key="https://jbh-pictures.local/"+row.sha256;
+  var check=function(buf){
+    return crypto.subtle.digest("SHA-256",buf).then(function(d){ return _xpHex(d)===row.sha256?{buf:buf}:null; });
+  };
+  var bytes=function(b64){ var bin=atob(String(b64||"").replace(/\s/g,"")), a=new Uint8Array(bin.length);
+    for(var i=0;i<bin.length;i++) a[i]=bin.charCodeAt(i); return a; };
+  var cacheP=(window.caches?caches.open("jbh-pictures"):Promise.reject()).catch(function(){ return null; });
+  return cacheP.then(function(c){
+    return (c?c.match(key):Promise.resolve(null)).then(function(hit){
+      if(hit) return hit.arrayBuffer().then(check);
+      var name=row.file.split("/").pop();
+      return fetch("https://api.github.com/repos/"+PCFG.owner+"/"+PCFG.masters+"/contents/system/pictures/"+encodeURIComponent(name)+"?ref="+PCFG.branch,
+                   {headers:progHeaders()})
+        .then(function(r){ if(!r.ok) throw new Error(r.status); return r.json(); })
+        .then(function(j){   /* a file over 1 MB comes back empty: read it through its blob */
+          if(j.content) return j.content;
+          return fetch(j.git_url,{headers:progHeaders()}).then(function(r2){ if(!r2.ok) throw new Error(r2.status); return r2.json(); })
+            .then(function(b){ return b.content; });
+        })
+        .then(function(b64){
+          var a=bytes(b64);
+          return check(a.buffer).then(function(ok){
+            if(ok&&c){ try{ c.put(key,new Response(new Blob([a],{type:"video/mp4"}))); }catch(e){} }
+            return ok;
+          });
+        });
+    });
+  }).catch(function(){ return null; });
+}
 function _xpEsc(s){ return String(s).replace(/[&<>"]/g,function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]; }); }
 /* -- JB Health logo on each picture (James, 17 Nov 2026) ---------------------
    Drawn over the picture at the moment it shows, never baked in: every picture file
@@ -1960,7 +2000,11 @@ var XP_MARK_CSS=".xp-pic{container-type:size;}"+
   ".jb-xpm-box{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);"+
     "width:min(100cqw,calc(100cqh * var(--xp-pa,1)));height:min(100cqh,calc(100cqw / var(--xp-pa,1)));pointer-events:none;}"+
   ".jb-xpm{position:absolute;right:2.5%;bottom:calc(2.5% * var(--xp-pa,1));width:13%;aspect-ratio:366/424;"+
-    "background-repeat:no-repeat;background-position:center;background-size:196.72% auto;opacity:0.7;}";
+    "background-repeat:no-repeat;background-position:center;background-size:196.72% auto;opacity:0.7;}"+
+  /* the same mark over a playing clip (James, 25 Nov 2026): a box the size of the clip
+     area, shown only while the clip is in the frame (the pictures carry their own) */
+  ".jb-xpc{position:absolute;inset:10px;container-type:size;pointer-events:none;z-index:1;}"+
+  ".xp-frame.xp-wait .jb-xpc,.xp-frame.xp-still .jb-xpc{display:none;}";
 var XP_LABEL={start:"Start",mid:"Middle",finish:"Finish",hold:"Hold"};
 var XP_CLOCK='<svg class="xp-clock" viewBox="0 0 18 18" role="img" aria-label="Timed hold"><circle cx="9" cy="9" r="7.5" fill="#FFFFFF" stroke="#1B3F6B" stroke-width="1.6"/><path d="M9 4.6V9l2.9 1.9" fill="none" stroke="#1B3F6B" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 function injectPictures(doc){
@@ -1989,7 +2033,9 @@ function injectPictures(doc){
         dsec.innerHTML='<button type="button" class="xp-tog" data-what="description" aria-expanded="false">Show description</button>';
         desc.parentNode.insertBefore(dsec,desc);
         if(!rows||!rows.length) return;
-        jobs.push(Promise.all(rows.map(xpPicture)).then(function(pics){
+        var crow=by._clips[name];
+        jobs.push(Promise.all([Promise.all(rows.map(xpPicture)), crow?xpClip(crow):Promise.resolve(null)]).then(function(got){
+          var pics=got[0], clipv=got[1];
           var ok=[]; pics.forEach(function(p,i){ if(p) ok.push({row:rows[i],p:p}); });
           if(!ok.length) return;
           var aspect=Math.max.apply(null,ok.map(function(o){ return o.p.w/o.p.h; })).toFixed(3);
@@ -2002,9 +2048,22 @@ function injectPictures(doc){
           });
           var sec=doc.createElement("div");
           sec.className="xp-sec xp-pics"; sec.setAttribute("data-default","open"); sec.setAttribute("data-appinject","1");
+          /* With a clip: the same markup a client page gets (exercise_pictures.picture_block),
+             so the one shared script plays it. The clip's address is a local copy of the
+             checked bytes; the pictures stay behind it. */
+          var cv=clipv?'<video class="xp-clip" data-src="'+URL.createObjectURL(new Blob([clipv.buf],{type:"video/mp4"}))+'" muted playsinline preload="none" aria-label="The movement"></video>'+
+            (mark?'<span class="jb-xpc" aria-hidden="true"><span class="jb-xpm-box" style="--xp-pa:1.2"><span class="jb-xpm" style="background-image:url(&quot;'+mark+'&quot;)"></span></span></span>':''):'';
           sec.innerHTML='<button type="button" class="xp-tog" data-what="pictures" aria-expanded="true">Hide pictures</button>'+
-            '<div class="xp-body"><div class="xp-frame'+(many?' xp-tap" title="Tap for the next picture':'')+'" style="--xp-a:'+aspect+'">'+inner+'</div>'+
-            (many?'<div class="xp-btns" role="group" aria-label="Choose a picture">'+btns+'</div>':'')+'</div>';
+            '<div class="xp-body"><div class="xp-frame'+(clipv?' xp-has-clip xp-wait':(many?' xp-tap" title="Tap for the next picture':''))+'" style="--xp-a:'+aspect+'">'+inner+cv+'</div>'+
+            (many?'<div class="xp-btns'+(clipv?' xp-still-btns" hidden':'"')+' role="group" aria-label="Choose a picture">'+btns+'</div>':'')+
+            (clipv?'<div class="xp-btns xp-motion" hidden><button type="button" class="xp-play">Play the movement</button></div>':'')+'</div>';
+          var vid=sec.querySelector("video.xp-clip");
+          if(vid) vid.addEventListener("loadedmetadata",function(){   /* the frame and the mark take the clip's shape */
+            var ca=vid.videoWidth/vid.videoHeight; if(!(ca>0)) return;
+            var fr=sec.querySelector(".xp-frame"), mb=sec.querySelector(".jb-xpc .jb-xpm-box");
+            if(ca>parseFloat(aspect)) fr.style.setProperty("--xp-a",ca.toFixed(3));
+            if(mb) mb.style.setProperty("--xp-pa",ca.toFixed(4));
+          });
           var divs=sec.querySelectorAll(".xp-pic");
           ok.forEach(function(o,i){
             divs[i].style.backgroundImage='url("'+URL.createObjectURL(new Blob([o.p.buf],{type:"image/jpeg"}))+'")';
