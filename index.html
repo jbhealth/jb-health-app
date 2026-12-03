@@ -1632,9 +1632,12 @@ function editSig(htmlStr){
     var st=val(card.querySelector(".badge-input, .badge-sets"));
     var nt=val(card.querySelector(".trainer-note-input"));
     var cu=val(card.querySelector(".client-cue-input"));
-    sig.push(nm.trim()+"|"+st.trim()+"|"+nt.trim()+"|"+cu.trim());
+    /* two-box masters (data-first plan 3a): Claude's box is part of the master too */
+    var cn=val(card.querySelector(".trainer-note-claude"));
+    sig.push(nm.trim()+"|"+st.trim()+"|"+nt.trim()+"|"+cu.trim()+(cn.trim()?"|C|"+cn.trim():""));
   });
   d.querySelectorAll(".session-note-input").forEach(function(s){ sig.push("S|"+val(s).trim()); });
+  d.querySelectorAll(".session-note-claude").forEach(function(s){ if(val(s).trim()) sig.push("SC|"+val(s).trim()); });
   return sig.join("~~");
 }
 
@@ -1835,10 +1838,10 @@ function loadMasterIntoFrame(mhtml, code){
         /* after the runtime: it carries the picture CSS and toggle script */
         if(ok) injectPictures(doc);
       });
-      if(!doc.getElementById("jbAppInjectCSS")){ var st=doc.createElement("style"); st.id="jbAppInjectCSS"; st.textContent="[onclick*='downloadMaster'],[onclick*='copyMaster']{display:none!important;}.trainer-note-input,.session-note-input,.client-cue-input{overflow:hidden;line-height:1.5;min-height:46px;}.client-cue-wrap{margin-top:10px;}.client-cue-label{font-size:10px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;color:#2E86C1;margin-bottom:4px;}.client-cue-input{width:100%;box-sizing:border-box;border:1px solid #D4E4F0;border-radius:6px;font-size:12px;padding:6px;font-family:inherit;background:#F4FAFE;}.client-cue-wrap.jb-cue-hidden{display:none;}.jb-cue-btn{margin-top:8px;background:transparent;border:1px dashed #2E86C1;color:#2E86C1;border-radius:14px;padding:4px 11px;font-size:11px;cursor:pointer;}.jb-foot{margin:24px 20px calc(28px + env(safe-area-inset-bottom));text-align:center;font-size:12px;color:var(--grey);}.jb-foot a{color:var(--blue);text-decoration:none;font-weight:600;}"; doc.head.appendChild(st); }
+      if(!doc.getElementById("jbAppInjectCSS")){ var st=doc.createElement("style"); st.id="jbAppInjectCSS"; st.textContent="[onclick*='downloadMaster'],[onclick*='copyMaster']{display:none!important;}.trainer-note-input,.session-note-input,.client-cue-input,.trainer-note-claude,.session-note-claude{overflow:hidden;line-height:1.5;min-height:46px;}.trainer-note-claude,.session-note-claude{background:#F7F7F7;color:#6B7A8D;border-style:dashed;cursor:default;}.client-cue-wrap{margin-top:10px;}.client-cue-label{font-size:10px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;color:#2E86C1;margin-bottom:4px;}.client-cue-input{width:100%;box-sizing:border-box;border:1px solid #D4E4F0;border-radius:6px;font-size:12px;padding:6px;font-family:inherit;background:#F4FAFE;}.client-cue-wrap.jb-cue-hidden{display:none;}.jb-cue-btn{margin-top:8px;background:transparent;border:1px dashed #2E86C1;color:#2E86C1;border-radius:14px;padding:4px 11px;font-size:11px;cursor:pointer;}.jb-foot{margin:24px 20px calc(28px + env(safe-area-inset-bottom));text-align:center;font-size:12px;color:var(--grey);}.jb-foot a{color:var(--blue);text-decoration:none;font-weight:600;}"; doc.head.appendChild(st); }
       if(doc.body && !doc.querySelector(".jb-foot")){ var ft=doc.createElement("div"); ft.className="jb-foot"; ft.setAttribute("data-appinject","1"); ft.innerHTML='JB Health \u00b7 <a href="https://jbhealth.co.uk" target="_blank" rel="noopener">jbhealth.co.uk</a>'; doc.body.appendChild(ft); }
       try{ var _grow=function(t){ t.style.height="auto"; t.style.height=(t.scrollHeight+2)+"px"; };
-        Array.prototype.forEach.call(doc.querySelectorAll(".trainer-note-input,.session-note-input,.client-cue-input"), function(t){ _grow(t); t.addEventListener("input", function(){ _grow(t); }); }); }catch(e){}
+        Array.prototype.forEach.call(doc.querySelectorAll(".trainer-note-input,.session-note-input,.client-cue-input,.trainer-note-claude,.session-note-claude"), function(t){ _grow(t); t.addEventListener("input", function(){ _grow(t); }); }); }catch(e){}
       try{ enhanceEditor(doc); }catch(e){}
       doc.addEventListener("input", function(){ scheduleDraft(code); }, true);
       doc.addEventListener("click", function(){ scheduleDraft(code); }, true);
@@ -2394,7 +2397,7 @@ function stripAppInject(root){ try{
   var q=function(sel){ return root.querySelectorAll?root.querySelectorAll(sel):[]; };
   Array.prototype.forEach.call(q("#jbAppInjectCSS"), function(n){ n.remove(); });
   Array.prototype.forEach.call(q("[data-appinject]"), function(n){ n.remove(); });
-  Array.prototype.forEach.call(q(".trainer-note-input,.session-note-input,.client-cue-input"), function(t){ t.style.removeProperty("height"); });
+  Array.prototype.forEach.call(q(".trainer-note-input,.session-note-input,.client-cue-input,.trainer-note-claude,.session-note-claude"), function(t){ t.style.removeProperty("height"); });
   /* placeholder weight pills export EMPTY so build_client never reads the word
      "weight" as a load; the in-session "weight" tap-target text is display-only */
   Array.prototype.forEach.call(q(".badge-weight.placeholder"), function(p){ p.textContent=""; });
