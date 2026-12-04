@@ -1889,12 +1889,19 @@ function loadXpList(){
          its pictures under the new one, through the same synonyms the weight pills use
          (masters/system/00_-_load_relatives.json, one hop, names compared loosely as
          weight_guide does). Defined on the list, so nothing else changes shape. */
-      var pic={}, syn={};
+      var pic={}, syn={}, back={};
       Object.keys(by).forEach(function(n){ pic[_xpNorm(n)]=n; });
-      if(rel&&rel.synonyms) Object.keys(rel.synonyms).forEach(function(k){ syn[_xpNorm(k)]=_xpNorm(rel.synonyms[k]); });
+      if(rel&&rel.synonyms) Object.keys(rel.synonyms).forEach(function(k){
+        var v=_xpNorm(rel.synonyms[k]); syn[_xpNorm(k)]=v; (back[v]=back[v]||[]).push(_xpNorm(k)); });
+      /* Both ways (James, 4 Dec 2026): a card with a NEW name also finds pictures still
+         filed under one of its old names, until Next Thirty takes the rename. */
       Object.defineProperty(by,"_name",{value:function(n){
         if(by.hasOwnProperty(n)) return n;
-        var k=_xpNorm(n); return pic[syn[k]||k]||n;
+        var k=_xpNorm(n), c=syn[k]||k;
+        if(pic[c]) return pic[c];
+        var olds=back[c]||[];
+        for(var i=0;i<olds.length;i++) if(pic[olds[i]]) return pic[olds[i]];
+        return n;
       }});
       /* Clips (James, 25 Nov 2026): where an exercise has a clip row the clip plays in
          the frame in place of its pictures, as on client pages. No clip list, no clips. */
