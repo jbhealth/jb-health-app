@@ -523,6 +523,15 @@ function lsDel(k){ try{ localStorage.removeItem(k); }catch(e){} delete memLS[k];
 function setSave(state,msg){ var el=document.getElementById("savestate"); el.className=state; el.textContent=msg;
   var d=document.getElementById("syncdot"); d.className="dot "+(state||(ghConfigured()?"":"off")); }
 
+/* Git's own fingerprint of a file's bytes (the "sha" GitHub gives every file). Equal
+   fingerprints mean the bytes are the same, so a push would be an empty commit (4 Dec 2026). */
+async function gitBlobSha(str){
+  var body=new TextEncoder().encode(str), head=new TextEncoder().encode("blob "+body.length+"\0");
+  var all=new Uint8Array(head.length+body.length); all.set(head,0); all.set(body,head.length);
+  var d=new Uint8Array(await crypto.subtle.digest("SHA-1",all)), h="";
+  for(var i=0;i<d.length;i++) h+=("0"+d[i].toString(16)).slice(-2);
+  return h;
+}
 function utf8ToB64(str){ var b=new TextEncoder().encode(str),s=""; for(var i=0;i<b.length;i++) s+=String.fromCharCode(b[i]); return btoa(s); }
 function b64ToUtf8(b64){ var bin=atob(String(b64).replace(/\s/g,"")),a=new Uint8Array(bin.length); for(var i=0;i<bin.length;i++) a[i]=bin.charCodeAt(i); return new TextDecoder().decode(a); }
 
@@ -2530,6 +2539,18 @@ async function pushMaster(){
         if(!confirm("The master on GitHub changed since you opened it.\n\nOK = overwrite with your version\nCancel = stop (Pull first)")){ setSave("warn","Push cancelled \u2014 Pull to get the latest."); return; }
         curMaster.sha=cj.sha;
       }
+    }
+  }catch(e){}
+  /* Nothing changed: don't push. An empty commit to masters main starts a jb-log build on
+     Cloudflare that the deploy check refuses, so the dashboard showed "Latest build failed"
+     after every unchanged push (4 Dec 2026). */
+  try{
+    if(await gitBlobSha(mhtml)===curMaster.sha){
+      if(lsGet("jbh_lg_code")===curMaster.code){ lsDel("jbh_lg_code"); lsDel("jbh_lg_html"); }
+      dropDraft(curMaster.code);
+      setSave("ok","No changes to push \u2713");
+      alert("No changes to push: "+curMaster.code+" on GitHub is already the same.");
+      return;
     }
   }catch(e){}
   var payload={message:"Update "+curMaster.code+" master (app edit)", content:utf8ToB64(mhtml), branch:PCFG.branch, sha:curMaster.sha};
