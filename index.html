@@ -1728,6 +1728,8 @@ var MASTER_CACHE="jbh-masters-v1";
 function mastersFrom(){ return lsGet("jbh_masters_from")==="server" ? "server" : "github"; }
 function appKey(){ return lsGet("jbh_app_key")||""; }
 function serverHeaders(){ return {"Authorization":"Bearer "+appKey()}; }
+/* The roster's code ("TD") as the data server knows the client: the page code ("JB_TD"). */
+function serverPage(code){ return prefixFor(code)+bareCode(code); }
 function pushLabel(){ var b=document.getElementById("progPushBtn"); if(b) b.textContent=(curMaster&&curMaster.src==="server")?"Push to server":"Push to Git"; }
 function renderMastersChip(){ var b=document.getElementById("mastersFromBtn"); if(b) b.textContent="Masters: "+(mastersFrom()==="server"?"JB Health server":"GitHub"); }
 function openMastersSetting(){
@@ -1769,7 +1771,7 @@ async function openMaster(code){
 async function openFromServer(code){
   setSave("","Loading "+code+" master from the JB Health server\u2026");
   var res=null;
-  try{ res=await fetch(DATA_SERVER+"/masters/"+encodeURIComponent(code),{headers:serverHeaders(),cache:"no-store"}); }catch(e){ res=null; }
+  try{ res=await fetch(DATA_SERVER+"/masters/"+encodeURIComponent(serverPage(code)),{headers:serverHeaders(),cache:"no-store"}); }catch(e){ res=null; }
   if(!res){
     var c=await cachedMaster(code);
     if(!c){ setSave("warn","No signal, and no copy of "+code+"\u2019s master on this device yet."); alert("No signal, and this device has no copy of "+code+"\u2019s master yet.\n\nOpen it once with signal and it is kept here for next time."); return true; }
@@ -2671,7 +2673,7 @@ async function pushToServer(mhtml, basedOn, overwrite){
   try{ saveDraft(code); }catch(e){}
   setSave("","Saving to the JB Health server\u2026");
   var res=null;
-  try{ res=await fetch(DATA_SERVER+"/masters/"+encodeURIComponent(code),{method:"PUT",
+  try{ res=await fetch(DATA_SERVER+"/masters/"+encodeURIComponent(serverPage(code)),{method:"PUT",
          headers:Object.assign({"Content-Type":"application/json"},serverHeaders()),
          body:JSON.stringify({html:mhtml, based_on:basedOn})}); }catch(e){ res=null; }
   if(!res){ setSave("warn","No signal: not saved. Your edits are kept on this phone; Push again when you have signal.");
