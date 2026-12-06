@@ -1737,6 +1737,8 @@ function openMastersSetting(){
   showModal('<h3>Masters from</h3>'+
    '<div class="hint">Where this device opens and saves masters. <b>JB Health server</b> saves straight to the client\u2019s record, checked the way chat pushes are; the master file on GitHub is written a minute later by a robot. <b>GitHub</b> is the old route. Set on each device.</div>'+
    '<div class="field"><label>Masters from</label><select id="mf_src"><option value="github"'+(srv?'':' selected')+'>GitHub</option><option value="server"'+(srv?' selected':'')+'>JB Health server</option></select></div>'+
+   '<div class="field"><label>Push sends (JB Health server only)</label><select id="mf_sends"><option value="whole"'+(pushSends()==="changes"?'':' selected')+'>The whole page</option><option value="changes"'+(pushSends()==="changes"?' selected':'')+'>Only what changed</option></select></div>'+
+   '<div class="hint"><b>Only what changed</b> sends each edit on its own. If the master changed on the server since you opened it (a client\u2019s log, a robot), your edits are still saved unless one clashes; then nothing is saved and the app says what. <b>The whole page</b> is the old save.</div>'+
    '<div class="field"><label>JB Health server key (the app\u2019s own)</label><input id="mf_key" type="password" value="'+esc(appKey())+'" placeholder="paste the app key" autocapitalize="off" autocorrect="off"></div>'+
    '<div class="modal-btns"><button class="mb-cancel" onclick="closeModal()">Close</button><button class="mb-save" onclick="saveMastersSetting()">Save</button></div>');
 }
@@ -1744,6 +1746,7 @@ function saveMastersSetting(){
   var src=document.getElementById("mf_src").value, k=(document.getElementById("mf_key").value||"").trim();
   if(src==="server" && !k){ alert("Paste the JB Health server key first, or keep GitHub."); return; }
   lsSet("jbh_app_key",k); lsSet("jbh_masters_from",src==="server"?"server":"github");
+  lsSet("jbh_push_sends",document.getElementById("mf_sends").value==="changes"?"changes":"whole");
   closeModal(); renderMastersChip(); setSave("ok","Masters from "+(src==="server"?"the JB Health server":"GitHub")+".");
 }
 async function cacheMaster(code,html,version){
@@ -1820,8 +1823,10 @@ function showMaster(code, ghHtml, from){
       var lgOk=!!(lg && (lg.match(/class="exercise-card/g)||[]).length>0);
       dropDraft(code); draft=null;
       if(lgOk && confirm("The saved draft for "+code+" is empty and has been discarded.\n\nOK = try the previous saved draft\nCancel = use the "+where+" version")){
-        draft=lg;
-        lsSet("jbh_draft_"+code,lg); lsSet("jbh_draftbase_"+code,base); lsSet("jbh_drafttime_"+code,String(Date.now()));
+        /* an older draft's card places may be places in an older master (part 6b):
+           dropped, so this one goes as the whole page */
+        draft=lg.replace(/ data-jbo="[^"]*"/g,"");
+        lsSet("jbh_draft_"+code,draft); lsSet("jbh_draftbase_"+code,base); lsSet("jbh_drafttime_"+code,String(Date.now()));
       } else {
         lsDel("jbh_lg_code"); lsDel("jbh_lg_html");
         setSave("warn","Discarded an empty local draft \u2014 loaded the "+where+" version.");
@@ -1844,7 +1849,9 @@ function showMaster(code, ghHtml, from){
         dropDraft(code);
       }
     }
-    loadMasterIntoFrame(mhtml, code);
+    /* part 6b: a master opened fresh from the server has its cards' places marked,
+       so Push can send what changed; a restored draft carries the marks it was made with */
+    loadMasterIntoFrame(mhtml, code, {places: from.src==="server" && mhtml===ghHtml});
     pushLabel();
 }
 
@@ -1924,19 +1931,24 @@ function injectClientPanel(doc, code){
   }).catch(function(){ return false; });
 }
 
-function loadMasterIntoFrame(mhtml, code){
+function loadMasterIntoFrame(mhtml, code, opts){
+  opts=opts||{};
   var fr=document.getElementById("progFrame");
   if(window._progBlob){ URL.revokeObjectURL(window._progBlob); }
   window._progBlob=URL.createObjectURL(new Blob([mhtml],{type:"text/html"}));
   fr.onload=function(){
     try{
       var doc=fr.contentDocument;
+      if(opts.places) markPlaces(doc);
       injectEditorRuntime(doc, code).then(function(ok){
         if(!ok) setSave("warn","Editor runtime unavailable (offline, no cache). View only \u2014 do not push.");
         /* after the runtime: the panel's tab button calls showClient() */
         injectClientPanel(doc, code);
         /* after the runtime: it carries the picture CSS and toggle script */
         if(ok) injectPictures(doc);
+        /* after a save that reloads the editor, back on the programme James was on */
+        if(ok && opts.tab>0){ try{ Array.prototype.forEach.call(doc.querySelectorAll(".tab-btn"), function(tb){
+          if((tb.getAttribute("onclick")||"").indexOf("showProgram("+opts.tab+",")===0) tb.click(); }); }catch(e){} }
       });
       if(!doc.getElementById("jbAppInjectCSS")){ var st=doc.createElement("style"); st.id="jbAppInjectCSS"; st.textContent="[onclick*='downloadMaster'],[onclick*='copyMaster']{display:none!important;}.trainer-note-input,.session-note-input,.client-cue-input,.trainer-note-claude,.session-note-claude{overflow:hidden;line-height:1.5;min-height:46px;}.trainer-note-claude,.session-note-claude{background:#F7F7F7;color:#6B7A8D;border-style:dashed;cursor:default;}.client-cue-wrap{margin-top:10px;}.client-cue-label{font-size:10px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;color:#2E86C1;margin-bottom:4px;}.client-cue-input{width:100%;box-sizing:border-box;border:1px solid #D4E4F0;border-radius:6px;font-size:12px;padding:6px;font-family:inherit;background:#F4FAFE;}.client-cue-wrap.jb-cue-hidden{display:none;}.jb-cue-btn{margin-top:8px;background:transparent;border:1px dashed #2E86C1;color:#2E86C1;border-radius:14px;padding:4px 11px;font-size:11px;cursor:pointer;}.jb-foot{margin:24px 20px calc(28px + env(safe-area-inset-bottom));text-align:center;font-size:12px;color:var(--grey);}.jb-foot a{color:var(--blue);text-decoration:none;font-weight:600;}"; doc.head.appendChild(st); }
       if(doc.body && !doc.querySelector(".jb-foot")){ var ft=doc.createElement("div"); ft.className="jb-foot"; ft.setAttribute("data-appinject","1"); ft.innerHTML='JB Health \u00b7 <a href="https://jbhealth.co.uk" target="_blank" rel="noopener">jbhealth.co.uk</a>'; doc.body.appendChild(ft); }
@@ -2513,13 +2525,16 @@ function stripAppInject(root){ try{
 /* Serialise the master WITHOUT mutating the live editor: bake (live, harmless),
    then clone, strip the clone, and read the clone. Fixes injected UI (arrows,
    picker, footer) vanishing from the open editor on the first draft save. */
-function exportMasterHtml(fr){
+function exportMasterHtml(fr, keepPlaces){
   if(typeof fr.contentWindow.bakeForExport!=="function"){
     throw new Error("Editor runtime not loaded \u2014 cannot export safely. Check connection and re-open the master.");
   }
   fr.contentWindow.bakeForExport();
   var clone=fr.contentDocument.documentElement.cloneNode(true);
   stripAppInject(clone);
+  /* the card places from the opened master (part 6b) stay in a draft, so changes
+     can still be worked out after a reload; they never leave the device */
+  if(!keepPlaces) Array.prototype.forEach.call(clone.querySelectorAll("[data-jbo]"), function(n){ n.removeAttribute("data-jbo"); });
   return "<!DOCTYPE html>\n"+clone.outerHTML;
 }
 function scheduleDraft(code){ if(_draftTimer) clearTimeout(_draftTimer); _draftTimer=setTimeout(function(){ saveDraft(code); },1500); }
@@ -2555,7 +2570,7 @@ function saveDraft(code){
       try{ _ed.blur(); }catch(e){}
     }
     _draftDefer=0;
-    h=exportMasterHtml(fr);
+    h=exportMasterHtml(fr, true);
   }catch(e){
     _draftDefer=0;
     _draftFail(code,{why:"export threw",err:String((e&&e.message)||e)});
@@ -2629,7 +2644,13 @@ async function pushMaster(){
     alert("Push blocked.\n\nThe editor produced a master with NO exercises, but the version pulled from GitHub had "+curMaster.cardsOrig+".\n\nThis is the safety guard against wiping a master. Close and re-open the master, then try again. Your work is in the local draft.");
     return;
   }
-  if(curMaster.src==="server") return pushToServer(mhtml, curMaster.version, false);
+  if(curMaster.src==="server"){
+    if(pushSends()==="changes"){
+      var tab=0; try{ var ap=fr.contentDocument.querySelector(".program-panel.active"); if(ap&&/^program-\d+$/.test(ap.id)) tab=parseInt(ap.id.slice(8),10); }catch(e){}
+      return pushChangesToServer(mhtml, tab);
+    }
+    return pushToServer(mhtml, curMaster.version, false);
+  }
   setSave("","Checking GitHub\u2026");
   try{
     var chk=await fetch(masterApi(curMaster.code)+"?ref="+PCFG.branch, {headers:progHeaders()});
@@ -2668,10 +2689,11 @@ async function pushMaster(){
 
 /* Push on the JB Health server setting (data-first plan 6a). The draft is written
    first, so whatever happens next the edits are on this phone. */
-async function pushToServer(mhtml, basedOn, overwrite){
+async function pushToServer(mhtml, basedOn, overwrite, whole){
   var code=curMaster.code;
   try{ saveDraft(code); }catch(e){}
-  setSave("","Saving to the JB Health server\u2026");
+  /* whole: on "Push sends: changes", why this one goes as the whole page (part 6b) */
+  setSave("",whole?"Sending the whole page to the JB Health server ("+whole+")\u2026":"Saving to the JB Health server\u2026");
   var res=null;
   try{ res=await fetch(DATA_SERVER+"/masters/"+encodeURIComponent(serverPage(code)),{method:"PUT",
          headers:Object.assign({"Content-Type":"application/json"},serverHeaders()),
@@ -2684,7 +2706,7 @@ async function pushToServer(mhtml, basedOn, overwrite){
     if(overwrite || !confirm("The master changed since you opened it (a robot or a chat wrote to it).\n\nOK = save your version over it\nCancel = stop (Pull first)")){
       setSave("warn","Push cancelled \u2014 Pull to get the latest. Your edits are kept on this phone."); return; }
     curMaster.version=j.held;
-    return pushToServer(mhtml, j.held, true);
+    return pushToServer(mhtml, j.held, true, whole);
   }
   if(res.status===422 && j.refused){
     setSave("warn","Save refused \u2014 nothing was written. Your edits are kept on this phone.");
@@ -2704,10 +2726,171 @@ async function pushToServer(mhtml, basedOn, overwrite){
   dropDraft(code);
   /* the record printed back differs from what was saved (a card settled from the
      library, say): show the print, so the next edit starts from it */
-  if(j.reprinted) loadMasterIntoFrame(j.html, code);
+  if(j.reprinted) loadMasterIntoFrame(j.html, code, {places:true});
+  else { try{ var _d=document.getElementById("progFrame").contentDocument;
+    /* part 6b: the editor now holds the new print, so its cards' places are marked
+       afresh (the old marks were places in the master as it was opened) */
+    Array.prototype.forEach.call(_d.querySelectorAll("[data-jbo]"), function(n){ n.removeAttribute("data-jbo"); });
+    markPlaces(_d); }catch(e){} }
   setSave("ok","Saved "+code+" to the JB Health server \u2713");
   alert("Saved to the JB Health server"+(j.reprinted?"\n\nThe master was printed back from the record (a card was settled), so the editor now shows that.":"")
         +(j.files==="started"?"":"\n\nThe robot that writes the master file on GitHub could not be started ("+j.files+"). Your save is safe on the server; you\u2019ll get an email about it."));
+}
+
+/* -- Edits sent as changes (data-first plan 6b, James's rulings 42 to 44) ---------
+   A setting per device, "Push sends: changes / whole page". On "changes" Push works
+   out what changed against the master as it was opened from the server (the copy
+   kept on the device) and sends only that: a note, sets, a load or a cue changed;
+   cards added, removed or moved; a card picked from the library. The server checks
+   each change against the record as it is now and saves them unless one clashes with
+   something that moved since (ruling 43): then nothing is saved, the app says what,
+   and the edits stay here as a draft. Whatever cannot be sent as changes (a draft
+   made before this, a master from GitHub, a page that will not read) goes as the
+   whole page, the 6a save, which stays as the undo until 6c.
+
+   Each exercise card of a master opened fresh from the server is marked with its
+   place (data-jbo="programme:place"), so a card is known for what it was however
+   James adds, removes or moves cards around it. The marks stay in drafts and never
+   leave the device (exportMasterHtml strips them from anything saved or sent).
+   The places and boxes are counted and read exactly as the record's reader counts
+   them (client_record.from_master), and the server reads every value with that
+   reader's own rules, so changes and the whole page give the same record. */
+function pushSends(){ return lsGet("jbh_push_sends")==="changes" ? "changes" : "whole"; }
+function _livePanels(doc){
+  return Array.prototype.filter.call(doc.querySelectorAll(".program-panel"), function(p){
+    if(!/^program-\d+$/.test(p.id||"")) return false;
+    var h=p.outerHTML;
+    return !(h.indexOf("archive-tab")>-1 || h.indexOf("archive-month")>-1 || h.indexOf("ARCHIVE_RECENT_START")>-1);
+  });
+}
+function _items(panel){ return Array.prototype.slice.call(panel.querySelectorAll(".section-label, .exercise-card, .cardio-block")); }
+function markPlaces(doc){
+  try{ _livePanels(doc).forEach(function(p,pi){
+    _items(p).forEach(function(el,i){ if(el.classList.contains("exercise-card")) el.setAttribute("data-jbo", pi+":"+i); });
+  }); }catch(e){}
+}
+function _txt(el){ return el ? (el.textContent||"") : ""; }
+function _attr(el){ return el ? (el.getAttribute("value")||"") : ""; }
+/* One live programme as the record's reader sees it: title, session box, and every
+   section, card and text block in order with the boxes the app edits. */
+function _readPanel(p){
+  var title=_txt(p.querySelector(".program-title")).trim();
+  var sClaude=!!p.querySelector(".session-note-claude");
+  var out={title:title, session:_txt(p.querySelector(".session-note-input")), sfield:sClaude?"note_james":"note", items:[]};
+  _items(p).forEach(function(el){
+    if(el.classList.contains("section-label")){ out.items.push({kind:"section", label:_txt(el).trim()}); return; }
+    if(el.classList.contains("cardio-block")){
+      var d=el.querySelectorAll("div"); out.items.push({kind:"block", label:_txt(d[0]), text:_txt(d[1])}); return; }
+    var place=el.getAttribute("data-jbo");
+    if(el.querySelector(".ex-name-input") || el.querySelector(".badge-input")){
+      var b=el.querySelectorAll(".badge-input");
+      out.items.push({kind:"stub", place:place, label:_attr(el.querySelector(".ex-name-input")).trim(),
+        f:{name:_attr(el.querySelector(".ex-name-input")), sets:_attr(b[0]), load:_attr(b[1]),
+           cue:_txt(el.querySelector(".client-cue-input")), note:_txt(el.querySelector(".trainer-note-input"))}});
+      return;
+    }
+    var two=!!el.querySelector(".trainer-note-claude"), desc=el.querySelector(".ex-desc");
+    var f={sets:_txt(el.querySelector(".badge-sets")).trim(), load:_txt(el.querySelector(".badge-weight")).trim(),
+           cue:_txt(el.querySelector(".client-cue-input"))};
+    f[two?"note_james":"note"]=_txt(el.querySelector(".trainer-note-input"));
+    out.items.push({kind:"exercise", place:place, label:_txt(el.querySelector(".ex-name")).trim(), f:f,
+                    kit:_txt(el.querySelector(".badge-equip")), how_html:desc?desc.innerHTML:null});
+  });
+  return out;
+}
+function _readMaster(html){
+  var doc=new DOMParser().parseFromString(html,"text/html");
+  stripAppInject(doc);
+  return _livePanels(doc).map(_readPanel);
+}
+/* {programmes, changes} for the server, or {whole: why} when this edit has to go as
+   the whole page. base: the master as opened (its print); now: the editor's export
+   with the card places kept. */
+function buildChanges(baseHtml, nowHtml){
+  var A=_readMaster(baseHtml), B=_readMaster(nowHtml), progs=[], changes=[];
+  if(nowHtml.indexOf('data-jbo="')<0) return {whole:"no card places (a draft from before changes, or a page not opened from the server)"};
+  if(A.length!==B.length) return {whole:"the live programmes differ from the master opened"};
+  for(var pi=0;pi<A.length;pi++){
+    var a=A[pi], b=B[pi], mine=[];
+    if(a.title!==b.title) return {whole:"the live programmes differ from the master opened"};
+    var fixedA=a.items.filter(function(x){ return x.kind==="section"||x.kind==="block"; });
+    var fixedB=b.items.filter(function(x){ return x.kind==="section"||x.kind==="block"; });
+    if(JSON.stringify(fixedA)!==JSON.stringify(fixedB)) return {whole:"a section or text block changed"};
+    if(b.session!==a.session) mine.push({op:"session_note", at:pi, field:a.sfield, from:a.session, to:b.session});
+    var kept={}, to=[], keeps=[], structural=false, k=0, fixedPlaces=[];
+    a.items.forEach(function(x,i){ if(x.kind==="section"||x.kind==="block") fixedPlaces.push(i); });
+    for(var j=0;j<b.items.length;j++){
+      var x=b.items[j];
+      if(x.kind==="section"||x.kind==="block"){ to.push({keep:fixedPlaces[k]}); keeps.push(fixedPlaces[k]); k++; continue; }
+      if(!x.place){
+        structural=true;
+        var add={kind:x.kind, name:x.kind==="stub"?x.f.name:x.label, sets:x.f.sets, load:x.f.load, cue:x.f.cue,
+                 note:(x.f.note!==undefined?x.f.note:x.f.note_james)};
+        if(x.kind==="exercise"){ add.kit=x.kit; add.how_html=x.how_html; }
+        to.push({add:add}); continue;
+      }
+      var pp=x.place.split(":"), at=parseInt(pp[0],10), i0=parseInt(pp[1],10), was=a.items[i0];
+      if(at!==pi || !was || (was.kind!=="exercise"&&was.kind!=="stub") || kept[i0]) return {whole:"a card's place could not be read"};
+      if(was.kind!==x.kind || (x.kind==="exercise" && was.label!==x.label)) return {whole:"a card changed kind in place"};
+      kept[i0]=true; to.push({keep:i0}); keeps.push(i0);
+      Object.keys(x.f).forEach(function(fld){
+        if(x.f[fld]!==was.f[fld]) mine.push({op:"set", at:pi, card:i0, name:was.label, field:fld, from:was.f[fld], to:x.f[fld]});
+      });
+    }
+    a.items.forEach(function(x,i){ if((x.kind==="exercise"||x.kind==="stub") && !kept[i]) structural=true; });
+    for(var q=1;q<keeps.length;q++) if(keeps[q]<keeps[q-1]) structural=true;
+    if(structural) mine.push({op:"cards", at:pi, to:to});
+    if(mine.length){
+      progs.push({at:pi, title:a.title, cards:a.items.map(function(x){ return x.label; })});
+      changes=changes.concat(mine);
+    }
+  }
+  return {programmes:progs, changes:changes};
+}
+async function pushChangesToServer(mhtml, tab){
+  var code=curMaster.code, c=await cachedMaster(code), nowHtml, built;
+  try{ nowHtml=exportMasterHtml(document.getElementById("progFrame"), true); }catch(e){ nowHtml=""; }
+  if(!c || c.version!==curMaster.version) built={whole:"the copy of the master as opened is not on this device"};
+  else { try{ built=buildChanges(c.html, nowHtml); }catch(e){ built={whole:"the page could not be read ("+((e&&e.message)||e)+")"}; } }
+  if(built.whole) return pushToServer(mhtml, curMaster.version, false, built.whole);
+  try{ saveDraft(code); }catch(e){}
+  setSave("","Saving changes to the JB Health server…");
+  var res=null;
+  try{ res=await fetch(DATA_SERVER+"/masters/"+encodeURIComponent(serverPage(code)),{method:"PUT",
+         headers:Object.assign({"Content-Type":"application/json"},serverHeaders()),
+         body:JSON.stringify({programmes:built.programmes, changes:built.changes, based_on:curMaster.version})}); }catch(e){ res=null; }
+  if(!res){ setSave("warn","No signal: not saved. Your edits are kept on this phone; Push again when you have signal.");
+    alert("Not saved: the JB Health server couldn’t be reached.\n\nYour edits are kept on this phone as a draft. Push again when you have signal."); return; }
+  if(res.status===401){ setSave("warn","JB Health server key rejected — not saved."); openMastersSetting(); return; }
+  var j={}; try{ j=await res.json(); }catch(e){}
+  if(res.status===409 && j.clash){
+    setSave("warn","Not saved: something you changed was changed on the server too. Your edits are kept on this phone.");
+    alert("Not saved, nothing was written.\n\nSince you opened "+code+"’s master, these changed on the server too:\n\n• "
+          +j.clash.join("\n• ")+"\n\nPull to get the latest, then make those edits again. Your edits are kept on this phone as a draft.");
+    return; }
+  if(res.status===422 && j.whole_page) return pushToServer(mhtml, curMaster.version, false, j.error||"");
+  if(res.status===422 && j.refused){
+    setSave("warn","Save refused — nothing was written. Your edits are kept on this phone.");
+    alert("Save refused, nothing was written.\n\n"+(j.error||"")+"\n\nYour edits are kept on this phone as a draft."); return; }
+  if(!res.ok || !j.ok){ setSave("warn","Not saved ("+res.status+(j.error?": "+j.error:"")+"). Your edits are kept on this phone."); return; }
+  if(j.unchanged){
+    if(lsGet("jbh_lg_code")===code){ lsDel("jbh_lg_code"); lsDel("jbh_lg_html"); }
+    dropDraft(code);
+    setSave("ok","No changes to push ✓");
+    alert("No changes to push: "+code+" on the JB Health server is already the same."); return;
+  }
+  curMaster.version=j.version; curMaster.offline=null;
+  curMaster.baseSig=editSig(j.html); curMaster.sigOrig=liveSig(j.html);
+  curMaster.cardsOrig=(j.html.match(/class="exercise-card/g)||[]).length;
+  await cacheMaster(code,j.html,j.version);
+  if(lsGet("jbh_lg_code")===code){ lsDel("jbh_lg_code"); lsDel("jbh_lg_html"); }
+  dropDraft(code);
+  /* the editor always reopens on the print: its places are the record's new ones, and
+     anything a robot or a chat changed meanwhile is shown, never sent back over */
+  loadMasterIntoFrame(j.html, code, {places:true, tab:tab});
+  setSave("ok","Saved "+code+" to the JB Health server ✓");
+  alert("Saved to the JB Health server"
+        +(j.files==="started"?"":"\n\nThe robot that writes the master file on GitHub could not be started ("+j.files+"). Your save is safe on the server; you’ll get an email about it."));
 }
 
 function closeMaster(){
