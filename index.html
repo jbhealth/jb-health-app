@@ -256,7 +256,7 @@ body.modal-open{position:fixed;left:0;right:0;width:100%;overflow:hidden;}
 </div>
 
 <div class="view active" id="view-programs">
-  <div class="actbar"><button class="ghost" onclick="openProgSettings()">GitHub token</button><span class="ratechip" id="progStatus" style="cursor:default">—</span></div>
+  <div class="actbar"><button class="ghost" onclick="openProgSettings()">GitHub token</button><button class="ghost" id="mastersFromBtn" onclick="openMastersSetting()">Masters: GitHub</button><span class="ratechip" id="progStatus" style="cursor:default">—</span></div>
   <div class="search-wrap"><input class="search-input" id="prog_search" placeholder="Search client…" oninput="renderPrograms()"></div>
   <div class="list" id="prog_list"></div>
   <div class="note">Tap a client's <b>Master</b> to edit their program — it pulls the live private master, you edit (tap a reps/sets pill to change it; “+ Insert exercise above” to add one), then <b>Push to Git</b>. <b>Client</b> opens their public read-only page. The public page is re-published for every client at the end of the day, so any edit here — exercises, reps/sets or weights — goes live in that evening’s roundup.</div>
@@ -268,7 +268,7 @@ body.modal-open{position:fixed;left:0;right:0;width:100%;overflow:hidden;}
     <span id="progTitle">Master</span>
     <button class="prog-act" onclick="pullMaster()">Pull</button>
     <button class="prog-act" onclick="saveMasterNow(this)">Save</button>
-    <button class="prog-act push" onclick="pushMaster()">Push to Git</button>
+    <button class="prog-act push" id="progPushBtn" onclick="pushMaster()">Push to Git</button>
   </div>
   <iframe id="progFrame" class="prog-frame" title="Master editor"></iframe>
 </div>
@@ -1651,6 +1651,7 @@ function editSig(htmlStr){
 }
 
 function renderPrograms(){
+  renderMastersChip();
   var el=document.getElementById("progStatus"); if(el) el.textContent = progToken()? "Token set \u2713" : "No token";
   var listEl=document.getElementById("prog_list"); if(!listEl) return;
   var q=(document.getElementById("prog_search").value||"").toLowerCase();
@@ -1711,7 +1712,86 @@ function openProgSettings(){
 }
 function saveProgToken(){ var t=(document.getElementById("pg_tok").value||"").trim(); lsSet("jbh_token",t); cfg.token=t; lsDel("jbh_prog_token"); closeModal(); renderPrograms(); setSave("ok","GitHub token saved (all repos)."); }
 
+/* -- Masters from the JB Health data server (data-first plan 6a, 6 Dec 2026) ----
+   A setting per device, "Masters from: GitHub / JB Health server". On the server
+   setting a master is opened from the JB Health data server (jbh-api), printed from
+   the client's record in its database, and Push sends the edited master there: it is
+   taken in on the record at once, or refused with the reason, and the data server
+   starts the robot that writes the master and record files on GitHub behind it.
+   The app holds the data server's APP key (James's ruling 39), which opens and saves
+   masters only. The last master opened from the server is kept per client in Cache
+   Storage (not localStorage: drafts need that room), so a gym with no signal still
+   shows it; edits wait in the local draft until Push gets through. A client the
+   server does not hold opens from GitHub, as before. */
+var DATA_SERVER="https://jbh-api.james-52d.workers.dev";
+var MASTER_CACHE="jbh-masters-v1";
+function mastersFrom(){ return lsGet("jbh_masters_from")==="server" ? "server" : "github"; }
+function appKey(){ return lsGet("jbh_app_key")||""; }
+function serverHeaders(){ return {"Authorization":"Bearer "+appKey()}; }
+function pushLabel(){ var b=document.getElementById("progPushBtn"); if(b) b.textContent=(curMaster&&curMaster.src==="server")?"Push to server":"Push to Git"; }
+function renderMastersChip(){ var b=document.getElementById("mastersFromBtn"); if(b) b.textContent="Masters: "+(mastersFrom()==="server"?"JB Health server":"GitHub"); }
+function openMastersSetting(){
+  var srv=mastersFrom()==="server";
+  showModal('<h3>Masters from</h3>'+
+   '<div class="hint">Where this device opens and saves masters. <b>JB Health server</b> saves straight to the client\u2019s record, checked the way chat pushes are; the master file on GitHub is written a minute later by a robot. <b>GitHub</b> is the old route. Set on each device.</div>'+
+   '<div class="field"><label>Masters from</label><select id="mf_src"><option value="github"'+(srv?'':' selected')+'>GitHub</option><option value="server"'+(srv?' selected':'')+'>JB Health server</option></select></div>'+
+   '<div class="field"><label>JB Health server key (the app\u2019s own)</label><input id="mf_key" type="password" value="'+esc(appKey())+'" placeholder="paste the app key" autocapitalize="off" autocorrect="off"></div>'+
+   '<div class="modal-btns"><button class="mb-cancel" onclick="closeModal()">Close</button><button class="mb-save" onclick="saveMastersSetting()">Save</button></div>');
+}
+function saveMastersSetting(){
+  var src=document.getElementById("mf_src").value, k=(document.getElementById("mf_key").value||"").trim();
+  if(src==="server" && !k){ alert("Paste the JB Health server key first, or keep GitHub."); return; }
+  lsSet("jbh_app_key",k); lsSet("jbh_masters_from",src==="server"?"server":"github");
+  closeModal(); renderMastersChip(); setSave("ok","Masters from "+(src==="server"?"the JB Health server":"GitHub")+".");
+}
+async function cacheMaster(code,html,version){
+  try{ var c=await caches.open(MASTER_CACHE);
+    await c.put("/masters/"+code, new Response(JSON.stringify({html:html,version:version,at:Date.now()}),{headers:{"content-type":"application/json"}})); }catch(e){}
+}
+async function cachedMaster(code){
+  try{ var c=await caches.open(MASTER_CACHE); var r=await c.match("/masters/"+code); return r? await r.json() : null; }catch(e){ return null; }
+}
+function whenText(ms){ try{ return new Date(ms).toLocaleString("en-GB",{weekday:"short",day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}); }catch(e){ return "earlier"; } }
+
+/* The draft for a master is tied to what it was opened from: a GitHub blob sha, or
+   "s:" and the record's version on the server. A draft from the other route is never
+   dropped unasked. */
+function baseId(){ return curMaster ? (curMaster.src==="server" ? "s:"+curMaster.version : curMaster.sha) : ""; }
+
 async function openMaster(code){
+  if(mastersFrom()==="server" && appKey()){
+    var got=await openFromServer(code);
+    if(got) return;
+  }
+  return openFromGitHub(code);
+}
+
+async function openFromServer(code){
+  setSave("","Loading "+code+" master from the JB Health server\u2026");
+  var res=null;
+  try{ res=await fetch(DATA_SERVER+"/masters/"+encodeURIComponent(code),{headers:serverHeaders(),cache:"no-store"}); }catch(e){ res=null; }
+  if(!res){
+    var c=await cachedMaster(code);
+    if(!c){ setSave("warn","No signal, and no copy of "+code+"\u2019s master on this device yet."); alert("No signal, and this device has no copy of "+code+"\u2019s master yet.\n\nOpen it once with signal and it is kept here for next time."); return true; }
+    showMaster(code,c.html,{src:"server",version:c.version,offline:c.at});
+    setSave("warn","No signal: showing the copy from "+whenText(c.at)+". Edits are kept on this phone; Push when you have signal.");
+    return true;
+  }
+  if(res.status===401){ setSave("warn","JB Health server key rejected \u2014 check it."); openMastersSetting(); return true; }
+  if(res.status===404){ setSave("","Not on the JB Health server \u2014 opening "+code+" from GitHub."); return false; }
+  if(!res.ok){
+    var c2=await cachedMaster(code);
+    if(c2){ showMaster(code,c2.html,{src:"server",version:c2.version,offline:c2.at});
+      setSave("warn","The JB Health server answered "+res.status+": showing the copy from "+whenText(c2.at)+". Edits are kept on this phone."); return true; }
+    setSave("warn","Couldn\u2019t load "+code+" master from the JB Health server ("+res.status+")."); return true;
+  }
+  var j=await res.json();
+  cacheMaster(code,j.html,j.version);
+  showMaster(code,j.html,{src:"server",version:j.version});
+  return true;
+}
+
+async function openFromGitHub(code){
   if(!progToken()){ openProgSettings(); return; }
   setSave("","Loading "+code+" master\u2026");
   try{
@@ -1719,8 +1799,15 @@ async function openMaster(code){
     if(res.status===401||res.status===403){ setSave("warn","Programs token rejected \u2014 check it."); openProgSettings(); return; }
     if(!res.ok){ setSave("warn","Couldn\u2019t load "+code+" master ("+res.status+")."); return; }
     var j=await res.json();
-    var ghHtml=b64ToUtf8(j.content);
-    curMaster={code:code, sha:j.sha, sigOrig:liveSig(ghHtml), cardsOrig:(ghHtml.match(/class="exercise-card/g)||[]).length, baseSig:editSig(ghHtml)};
+    showMaster(code,b64ToUtf8(j.content),{src:"github",sha:j.sha});
+  }catch(e){ setSave("warn","Couldn\u2019t reach GitHub."); }
+}
+
+function showMaster(code, ghHtml, from){
+    var where=from.src==="server"?"the server":"GitHub";
+    curMaster={code:code, src:from.src, sha:from.sha||null, version:from.version||null, offline:from.offline||null,
+               sigOrig:liveSig(ghHtml), cardsOrig:(ghHtml.match(/class="exercise-card/g)||[]).length, baseSig:editSig(ghHtml)};
+    var base=baseId();
     var mhtml=ghHtml;
     var draft=lsGet("jbh_draft_"+code);
     /* An empty draft is never restored over a good master. Drafts written before the
@@ -1730,31 +1817,33 @@ async function openMaster(code){
       var lg=(lsGet("jbh_lg_code")===code) ? lsGet("jbh_lg_html") : null;
       var lgOk=!!(lg && (lg.match(/class="exercise-card/g)||[]).length>0);
       dropDraft(code); draft=null;
-      if(lgOk && confirm("The saved draft for "+code+" is empty and has been discarded.\n\nOK = try the previous saved draft\nCancel = use the GitHub version")){
+      if(lgOk && confirm("The saved draft for "+code+" is empty and has been discarded.\n\nOK = try the previous saved draft\nCancel = use the "+where+" version")){
         draft=lg;
-        lsSet("jbh_draft_"+code,lg); lsSet("jbh_draftbase_"+code,j.sha); lsSet("jbh_drafttime_"+code,String(Date.now()));
+        lsSet("jbh_draft_"+code,lg); lsSet("jbh_draftbase_"+code,base); lsSet("jbh_drafttime_"+code,String(Date.now()));
       } else {
         lsDel("jbh_lg_code"); lsDel("jbh_lg_html");
-        setSave("warn","Discarded an empty local draft \u2014 loaded the GitHub version.");
+        setSave("warn","Discarded an empty local draft \u2014 loaded the "+where+" version.");
       }
     }
     if(draft){
       var dbase=lsGet("jbh_draftbase_"+code);
-      if(dbase && dbase!==j.sha){
-        // GitHub has a newer master than this draft was based on — GitHub wins, no prompt
+      var sameRoute=dbase && ((dbase.indexOf("s:")===0)===(from.src==="server"));
+      if(sameRoute && dbase!==base){
+        // the master has moved on since this draft was made — the master wins, no prompt
         dropDraft(code);
-        setSave("","Local draft was out of date \u2014 loaded the GitHub version.");
+        setSave("","Local draft was out of date \u2014 loaded the "+where+" version.");
       } else if(editSig(draft)===curMaster.baseSig){
-        // draft has no real changes vs GitHub — discard silently
+        // draft has no real changes vs the master — discard silently
         dropDraft(code);
-      } else if(confirm("Restore your unsaved local edits for "+code+"?\n\nOK = keep your edits\nCancel = use the GitHub version")){
+      } else if(confirm("Restore your unsaved local edits for "+code+"?\n\nOK = keep your edits\nCancel = use the "+where+" version")){
         mhtml=draft;
+        if(!sameRoute) lsSet("jbh_draftbase_"+code,base);
       } else {
         dropDraft(code);
       }
     }
     loadMasterIntoFrame(mhtml, code);
-  }catch(e){ setSave("warn","Couldn\u2019t reach GitHub."); }
+    pushLabel();
 }
 
 /* -- Editor runtime: ONE COPY (24 Aug 2026) ---------------------------------
@@ -1860,7 +1949,7 @@ function loadMasterIntoFrame(mhtml, code){
   fr.src=window._progBlob;
   document.getElementById("progTitle").textContent=code+" \u2014 Master";
   document.getElementById("progEditor").classList.add("show");
-  setSave("ok","Master loaded \u2014 edit, then Push to Git.");
+  setSave("ok","Master loaded \u2014 edit, then "+((curMaster&&curMaster.src==="server")?"Push to server":"Push to Git")+".");
 }
 
 /* -- Exercise pictures in Masters (James, 9 Nov 2026) ------------------------
@@ -2483,7 +2572,7 @@ function saveDraft(code){
   }
   var prev=lsGet("jbh_draft_"+code);
   var ok=lsSet("jbh_draft_"+code,h);
-  if(curMaster) lsSet("jbh_draftbase_"+code,curMaster.sha);
+  if(curMaster) lsSet("jbh_draftbase_"+code,baseId());
   lsSet("jbh_drafttime_"+code,String(Date.now()));
   if(!ok){
     _draftFail(code,{why:"storage full",len:h.length});
@@ -2522,7 +2611,7 @@ function saveMasterNow(btn){
   if(btn){ var t=btn.textContent; btn.textContent="Saved \u2713"; setTimeout(function(){ btn.textContent=t; },1200); }
 }
 function pullMaster(){ if(!curMaster) return;
-  if(!confirm("Pull the latest from GitHub? This discards any on-screen edits you haven\u2019t pushed.")) return;
+  if(!confirm("Pull the latest from "+(curMaster.src==="server"?"the JB Health server":"GitHub")+"? This discards any on-screen edits you haven\u2019t pushed.")) return;
   if(_draftTimer){ clearTimeout(_draftTimer); _draftTimer=null; }
   if(lsGet("jbh_lg_code")===curMaster.code){ lsDel("jbh_lg_code"); lsDel("jbh_lg_html"); }
   dropDraft(curMaster.code); openMaster(curMaster.code);
@@ -2538,6 +2627,7 @@ async function pushMaster(){
     alert("Push blocked.\n\nThe editor produced a master with NO exercises, but the version pulled from GitHub had "+curMaster.cardsOrig+".\n\nThis is the safety guard against wiping a master. Close and re-open the master, then try again. Your work is in the local draft.");
     return;
   }
+  if(curMaster.src==="server") return pushToServer(mhtml, curMaster.version, false);
   setSave("","Checking GitHub\u2026");
   try{
     var chk=await fetch(masterApi(curMaster.code)+"?ref="+PCFG.branch, {headers:progHeaders()});
@@ -2572,6 +2662,50 @@ async function pushMaster(){
     setSave("ok","Pushed "+curMaster.code+" \u2713");
     alert("Push successful");
   }catch(e){ setSave("warn","Couldn\u2019t reach GitHub."); }
+}
+
+/* Push on the JB Health server setting (data-first plan 6a). The draft is written
+   first, so whatever happens next the edits are on this phone. */
+async function pushToServer(mhtml, basedOn, overwrite){
+  var code=curMaster.code;
+  try{ saveDraft(code); }catch(e){}
+  setSave("","Saving to the JB Health server\u2026");
+  var res=null;
+  try{ res=await fetch(DATA_SERVER+"/masters/"+encodeURIComponent(code),{method:"PUT",
+         headers:Object.assign({"Content-Type":"application/json"},serverHeaders()),
+         body:JSON.stringify({html:mhtml, based_on:basedOn})}); }catch(e){ res=null; }
+  if(!res){ setSave("warn","No signal: not saved. Your edits are kept on this phone; Push again when you have signal.");
+    alert("Not saved: the JB Health server couldn\u2019t be reached.\n\nYour edits are kept on this phone as a draft. Push again when you have signal."); return; }
+  if(res.status===401){ setSave("warn","JB Health server key rejected \u2014 not saved."); openMastersSetting(); return; }
+  var j={}; try{ j=await res.json(); }catch(e){}
+  if(res.status===409 && j.held){
+    if(overwrite || !confirm("The master changed since you opened it (a robot or a chat wrote to it).\n\nOK = save your version over it\nCancel = stop (Pull first)")){
+      setSave("warn","Push cancelled \u2014 Pull to get the latest. Your edits are kept on this phone."); return; }
+    curMaster.version=j.held;
+    return pushToServer(mhtml, j.held, true);
+  }
+  if(res.status===422 && j.refused){
+    setSave("warn","Save refused \u2014 nothing was written. Your edits are kept on this phone.");
+    alert("Save refused, nothing was written.\n\n"+(j.error||"")+"\n\nYour edits are kept on this phone as a draft."); return; }
+  if(!res.ok || !j.ok){ setSave("warn","Not saved ("+res.status+(j.error?": "+j.error:"")+"). Your edits are kept on this phone."); return; }
+  if(j.unchanged){
+    if(lsGet("jbh_lg_code")===code){ lsDel("jbh_lg_code"); lsDel("jbh_lg_html"); }
+    dropDraft(code);
+    setSave("ok","No changes to push \u2713");
+    alert("No changes to push: "+code+" on the JB Health server is already the same."); return;
+  }
+  curMaster.version=j.version; curMaster.offline=null;
+  curMaster.baseSig=editSig(j.html); curMaster.sigOrig=liveSig(j.html);
+  curMaster.cardsOrig=(j.html.match(/class="exercise-card/g)||[]).length;
+  await cacheMaster(code,j.html,j.version);
+  if(lsGet("jbh_lg_code")===code){ lsDel("jbh_lg_code"); lsDel("jbh_lg_html"); }
+  dropDraft(code);
+  /* the record printed back differs from what was saved (a card settled from the
+     library, say): show the print, so the next edit starts from it */
+  if(j.reprinted) loadMasterIntoFrame(j.html, code);
+  setSave("ok","Saved "+code+" to the JB Health server \u2713");
+  alert("Saved to the JB Health server"+(j.reprinted?"\n\nThe master was printed back from the record (a card was settled), so the editor now shows that.":"")
+        +(j.files==="started"?"":"\n\nThe robot that writes the master file on GitHub could not be started ("+j.files+"). Your save is safe on the server; you\u2019ll get an email about it."));
 }
 
 function closeMaster(){
