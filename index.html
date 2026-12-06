@@ -2620,21 +2620,6 @@ function updatePendingBadge(n){
   var b2=document.getElementById("pbadge-bn");
   if(b2){ if(n>0){ b2.textContent=n; b2.classList.add("show"); } else { b2.textContent=""; b2.classList.remove("show"); } }
 }
-function weightsUrl(code){ return "https://api.github.com/repos/"+cfg.owner+"/"+cfg.repo+"/contents/weights/"+encodeURIComponent("weights-"+code+".json"); }
-async function ghGetWeights(code){
-  var res=await fetch(weightsUrl(code)+"?ref="+encodeURIComponent(cfg.branch), {headers:ghHeaders()});
-  if(res.status===404) return {records:[], sha:null, doc:null};
-  if(!res.ok) throw new Error("read store "+res.status);
-  var j=await res.json(); var doc=JSON.parse(b64ToUtf8(j.content));
-  return {records:doc.records||[], sha:j.sha, doc:doc};
-}
-async function ghPutWeights(code, doc, sha){
-  var body={ message:"approve client log "+code+" "+new Date().toISOString(), content:utf8ToB64(JSON.stringify(doc,null,2)), branch:cfg.branch };
-  if(sha) body.sha=sha;
-  var res=await fetch(weightsUrl(code), {method:"PUT", headers:ghHeaders(), body:JSON.stringify(body)});
-  if(!res.ok) throw new Error("write store "+res.status);
-  return res.json();
-}
 async function fetchPending(){
   var res=await fetch(WORKER+"/pending", {headers:{"x-jb-admin":adminTok()}});
   if(res.status===401) throw new Error("admin token rejected");
@@ -2653,7 +2638,7 @@ async function resolvePending(key){
         back to the JB Health Worker itself when it is done (ok, flagged, a named
         guard, or failed). A push says how it went; the card follows.
    Nothing here waits on the run. If the Action cannot be started at all, the item
-   goes back to waiting and the legacy bank-only path runs, as before.
+   goes back to waiting and the app says so; nothing is written (5e).
    An older JB Health Worker without /approve answers 404: then the previous
    dispatch-and-wait path below runs unchanged. */
 async function approveItem(it){
@@ -2674,9 +2659,9 @@ async function approveItem(it){
   }catch(e){
     try{ await fetch(WORKER+"/approve-cancel",{method:"POST",
       headers:{"content-type":"application/json","x-jb-admin":adminTok()},body:JSON.stringify({key:it.key})}); }catch(_){}
-    await approveItemLegacy(it);
-    _gone[it.key]=Date.now();
-    alert("Ingest Action unavailable ("+e.message+") \u2014 banked to the weight store only; the roundup will archive it as before.");
+    /* Data-first plan 5e (James, 6 Dec 2026, "Retire it"): no more writing the
+       weight store straight from the phone. The log stays in Pending, untouched. */
+    throw new Error("the ingest robot could not be started ("+e.message+"). Nothing was saved and the log is still in Pending: try again later.");
   }
 }
 
@@ -2691,9 +2676,7 @@ async function approveItemPolling(it){
         code:it.code,date:it.date,records:JSON.stringify(it.records||[])}})});
     if(!r.ok&&r.status!==204) throw new Error("dispatch "+r.status);
   }catch(e){
-    await approveItemLegacy(it);
-    alert("Ingest Action unavailable ("+e.message+") \u2014 banked to the weight store only; the roundup will archive it as before.");
-    return;
+    throw new Error("the ingest robot could not be started ("+e.message+"). Nothing was saved and the log is still in Pending: try again later.");
   }
   /* poll the outcome the Action writes to masters */
   for(var i=0;i<24;i++){
@@ -2715,36 +2698,10 @@ async function approveItemPolling(it){
   throw new Error("Action still running \u2014 check back shortly; the item stays pending");
 }
 
-/* Legacy path: bank-only into the weight store (archive waits for the roundup).
-   Kept as the automatic fallback when the ingest Action can't be dispatched. */
-async function approveItemLegacy(it){
-  if(!ghConfigured()) throw new Error("connect the data repo in Sync first");
-  var got=await ghGetWeights(it.code);
-  var doc=got.doc||{code:it.code, schema:1, generated:"", records:[]};
-  doc.records=doc.records||[];
-  doc.records.forEach(function(r){ r.order=(typeof r.order==="number"?r.order:0)+1; });
-  it.records.forEach(function(r){
-    var lead = r.distance ? r.distance : (r.reps||"");
-    /* weight may be null: a bodyweight or named-load move the client logged as done,
-       as prescribed. It banks no kg (history_from_weights skips weight:null) but it
-       MUST still land in the store, because the round-up archive sweep looks for
-       source:client records to know a session happened at all. */
-    var hasW = (typeof r.weight === "number" && isFinite(r.weight) && r.weight > 0);
-    var raw_sets = (lead? lead+" \u00b7 " : "") + (hasW ? r.weight+"kg" : "as prescribed");
-    doc.records.unshift({
-      ex:r.ex, date:it.date, date_inferred:false, order:0,
-      block_title:"Weight log \u00b7 "+fmtDate(it.date)+(r.program? " \u00b7 "+r.program : ""),
-      program:r.program||null, type:"log", source:"client",
-      weight:(hasW?r.weight:null), count:(hasW?1:null), unit:(hasW?"kg":null),
-      sets:(typeof r.sets==="number"?r.sets:null), reps:r.reps||null, distance:r.distance||null,
-      raw_sets:raw_sets
-    });
-  });
-  doc.code=it.code; doc.schema=doc.schema||1; doc.generated=new Date().toISOString().slice(0,10);
-  await ghPutWeights(it.code, doc, got.sha);
-  await resolvePending(it.key);
-  _gone[it.key]=Date.now();
-}
+/* The legacy path that wrote a self-log straight into the client's weight store
+   when the ingest robot could not be started is retired (data-first plan 5e,
+   James, 6 Dec 2026): the weight stores are kept in the JB Health data server
+   first, and a write from the phone would go around it. */
 var _intakes=[];
 async function fetchIntakes(){
   var res=await fetch(WORKER+"/tally-pending",{headers:{"x-jb-admin":adminTok()}});
