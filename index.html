@@ -157,12 +157,35 @@ body.modal-open{position:fixed;left:0;right:0;width:100%;overflow:hidden;}
 @media (max-width: 767px) {
   .tabs { display: none; }
 
-  body { padding-bottom: calc(56px + env(safe-area-inset-bottom)); }
+  /* 7 Dec 2026: the app shell. The bar used to be pinned to the bottom of
+     the screen (position:fixed). On the iPhone home-screen app, iOS sometimes
+     keeps the screen height it had while the keyboard was up, so a pinned bar
+     paints mid-screen. Two scroll-nudge fixes (8 Oct, 10 Nov) did not hold.
+     Now the page itself never scrolls: .app-shell is one screen tall, sized in
+     vh (which the keyboard never changes) and measured from the top, the
+     content scrolls inside .app-scroll, and the bar is the shell's last row. */
+  body { min-height: 0; padding-bottom: 0; }
+  .app-shell {
+    position: absolute; top: 0; left: 0; right: 0;
+    height: 100vh;
+    display: flex; flex-direction: column;
+    overflow: hidden;
+  }
+  .app-scroll {
+    flex: 1 1 auto; min-height: 0;
+    overflow-y: auto; overflow-x: hidden;
+    overscroll-behavior-y: contain;
+  }
+  /* in a Safari tab (not the home-screen app) the toolbars take room: use the visible height there */
+  @media (display-mode: browser) { .app-shell { height: 100dvh; } }
+  /* the modal lock holds the inner scroller, not the page */
+  body.modal-open { position: static; overflow: visible; }
+  body.modal-open .app-scroll { overflow: hidden; }
 
   .bottom-nav {
     display: flex;
-    position: fixed;
-    bottom: 0; left: 0; right: 0;
+    position: relative;
+    flex: none;
     height: calc(56px + env(safe-area-inset-bottom));
     padding-bottom: env(safe-area-inset-bottom);
     background: var(--navy);
@@ -205,6 +228,7 @@ body.modal-open{position:fixed;left:0;right:0;width:100%;overflow:hidden;}
 </style>
 </head>
 <body>
+<div class="app-shell" id="appShell"><div class="app-scroll" id="appScroll">
 <div class="header"><div class="header-inner">
   <div><div class="brand">JB Health</div><h1 id="title">Session Tracker</h1></div>
   <div class="header-tools" id="headerTools">
@@ -262,19 +286,7 @@ body.modal-open{position:fixed;left:0;right:0;width:100%;overflow:hidden;}
   <div class="note">Tap a client's <b>Master</b> to edit their program — it pulls the live private master, you edit (tap a reps/sets pill to change it; “+ Insert exercise above” to add one), then <b>Push to Git</b>. <b>Client</b> opens their public read-only page. The public page is re-published for every client at the end of the day, so any edit here — exercises, reps/sets or weights — goes live in that evening’s roundup.</div>
 </div>
 
-<div class="prog-editor" id="progEditor">
-  <div class="prog-bar">
-    <button class="prog-close" onclick="closeMaster()">✕</button>
-    <span id="progTitle">Master</span>
-    <button class="prog-act" onclick="pullMaster()">Pull</button>
-    <button class="prog-act" onclick="saveMasterNow(this)">Save</button>
-    <button class="prog-act push" id="progPushBtn" onclick="pushMaster()">Push to Git</button>
-  </div>
-  <iframe id="progFrame" class="prog-frame" title="Master editor"></iframe>
-</div>
 
-<div class="modal" id="modal"><div class="modal-box" id="modalBox"></div></div>
-<div class="client-view" id="clientView"><div class="client-view-bar"><button class="cv-close" onclick="closeClientView()">‹ Done</button></div><iframe id="cvFrame" title="Client program"></iframe></div>
 
 
 <div class="view" id="view-actions">
@@ -317,6 +329,49 @@ body.modal-open{position:fixed;left:0;right:0;width:100%;overflow:hidden;}
     </div><div class="client-body" id="vatBody" style="display:none;padding-top:12px"><div id="vatResult"></div></div></div>
   </div>
 </div>
+
+</div><!-- /app-scroll -->
+<nav class="bottom-nav">
+  <button class="bn-tab active" id="bn-programs" onclick="switchTab('programs')">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+    <span class="bn-label">Programs</span>
+  </button>
+  <button class="bn-tab" id="bn-sessions" onclick="switchTab('sessions')">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+    <span class="bn-label">Sessions</span>
+  </button>
+  <button class="bn-tab" id="bn-mileage" onclick="switchTab('mileage')">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v4l3 3"/></svg>
+    <span class="bn-label">Mileage</span>
+  </button>
+  <button class="bn-tab" id="bn-finance" onclick="switchTab('finance')">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+    <span class="bn-label">Finance</span>
+  </button>
+  <button class="bn-tab" id="bn-pending" onclick="switchTab('pending')">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8h1a4 4 0 0 1 0 8h-1"/><path d="M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8z"/><line x1="6" y1="1" x2="6" y2="4"/><line x1="10" y1="1" x2="10" y2="4"/><line x1="14" y1="1" x2="14" y2="4"/></svg>
+    <span class="bn-label">Pending</span><span class="pbadge" id="pbadge-bn"></span>
+  </button>
+  <button class="bn-tab" id="bn-actions" onclick="switchTab('actions')">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+    <span class="bn-label">Actions</span>
+  </button>
+</nav>
+</div><!-- /app-shell -->
+
+<div class="prog-editor" id="progEditor">
+  <div class="prog-bar">
+    <button class="prog-close" onclick="closeMaster()">✕</button>
+    <span id="progTitle">Master</span>
+    <button class="prog-act" onclick="pullMaster()">Pull</button>
+    <button class="prog-act" onclick="saveMasterNow(this)">Save</button>
+    <button class="prog-act push" id="progPushBtn" onclick="pushMaster()">Push to Git</button>
+  </div>
+  <iframe id="progFrame" class="prog-frame" title="Master editor"></iframe>
+</div>
+
+<div class="modal" id="modal"><div class="modal-box" id="modalBox"></div></div>
+<div class="client-view" id="clientView"><div class="client-view-bar"><button class="cv-close" onclick="closeClientView()">‹ Done</button></div><iframe id="cvFrame" title="Client program"></iframe></div>
 
 <style>
 .pbadge{display:none;margin-left:5px;background:#E74C3C;color:#fff;border-radius:9px;font-size:10px;padding:1px 6px;vertical-align:top;}
@@ -547,7 +602,7 @@ function switchTab(name){ activeTab=name;
   var ht=document.getElementById("headerTools"); if(ht) ht.style.display = (name==="programs")?"none":"";
   renderAll();
   if(name==="pending") loadPending();
-  window.scrollTo(0,0);
+  jbScrollTop();
 }
 function renderAll(){ render(); renderMileage(); renderFinance(); renderPrograms(); }
 
@@ -1566,40 +1621,32 @@ function closeModal(){ document.getElementById("modal").classList.remove("show")
   document.body.classList.remove("modal-open"); document.body.style.top="";
   window.scrollTo(0,_modalScrollY); }
 document.getElementById("modal").addEventListener("click",function(e){ if(e.target.id==="modal") closeModal(); });
-/* iOS home-screen app: when the keyboard closes, WebKit can leave the layout
-   viewport offset, so the fixed bottom nav paints mid-page (and the header
-   slides under the status bar) until a restart. Once the viewport settles,
-   nudge the scroll position so WebKit re-anchors fixed elements.
-   10 Nov 2026: the first version missed three cases, all hit by the Pending
-   tab's Edit/Done. (1) A box hidden while it still held the keyboard stays the
-   "active" box, so the nudge thought James was still typing and did nothing.
-   (2) Down-one-up-one in the same instant nets to no scroll, so WebKit could
-   skip it: the way back now waits a frame. (3) At the foot of the page there
-   is no further down to go: it now nudges up instead. It also runs three
-   times, because the keyboard can still be sliding away at the first. */
+function jbScrollTop(){ window.scrollTo(0,0); var sc=document.getElementById("appScroll"); if(sc) sc.scrollTop=0; }
+/* iOS home-screen app: while the keyboard is up, iOS scrolls the whole page to
+   show the box being typed in, and sometimes leaves it there. On a phone the
+   page itself never scrolls any more (the content scrolls inside the app
+   shell), so once the keyboard has gone the page is simply put back to the
+   top. Replaces the 8 Oct and 10 Nov scroll nudges, which needed the bar to be
+   pinned to the screen. Still skipped while a box has the keyboard. */
 (function(){
-  var vv=window.visualViewport, timers=[];
+  var vv=window.visualViewport, timers=[], mq=window.matchMedia("(max-width: 767px)");
   function typing(){
     var a=document.activeElement;
     if(!a||!/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return false;
     if(!a.isConnected||!a.getClientRects().length){ try{ a.blur(); }catch(e){} return false; }
     return true;
   }
-  function nudge(){
-    if(typing()) return;
-    if(document.body.classList.contains("modal-open")) return;
-    var x=window.scrollX||0, y=window.scrollY||0;
-    var max=Math.max(0,(document.documentElement.scrollHeight||0)-(window.innerHeight||0));
-    var y2=(y>0&&y>=max-1)?y-1:y+1;
-    window.scrollTo(x,y2);
-    requestAnimationFrame(function(){ window.scrollTo(x,y); });
+  function reset(){
+    if(!mq.matches||typing()) return;
+    if((window.scrollY||0)!==0||(window.scrollX||0)!==0) window.scrollTo(0,0);
   }
   function settle(){
     timers.forEach(clearTimeout);
-    timers=[150,450,900].map(function(ms){ return setTimeout(nudge,ms); });
+    timers=[0,150,450,900].map(function(ms){ return setTimeout(reset,ms); });
   }
   window.jbSettleViewport=settle;
-  if(vv) vv.addEventListener("resize",settle);
+  if(vv){ vv.addEventListener("resize",settle); vv.addEventListener("scroll",settle); }
+  window.addEventListener("scroll",settle,{passive:true});
   window.addEventListener("focusout",settle);
   window.addEventListener("pageshow",settle);
   document.addEventListener("visibilitychange",function(){ if(!document.hidden) settle(); });
@@ -1616,7 +1663,7 @@ function masterPath(code){ return prefixFor(code)+bareCode(code)+"_Programs_Mast
 function masterApi(code){ return "https://api.github.com/repos/"+PCFG.owner+"/"+PCFG.masters+"/contents/"+masterPath(code); }
 function clientUrl(code){ return "https://jbhealth.github.io/programs/"+prefixFor(code)+bareCode(code)+"_Programs_Client.html"; }
 function openClientView(code){ var f=document.getElementById("cvFrame"); f.src=clientUrl(code); document.getElementById("clientView").classList.add("show"); }
-function closeClientView(){ document.getElementById("clientView").classList.remove("show"); document.getElementById("cvFrame").src="about:blank"; window.scrollTo(0,0); }
+function closeClientView(){ document.getElementById("clientView").classList.remove("show"); document.getElementById("cvFrame").src="about:blank"; jbScrollTop(); }
 
 function liveSig(htmlStr){
   var d=document.createElement("div"); d.innerHTML=htmlStr; var sig=[];
@@ -2905,7 +2952,7 @@ function closeMaster(){
   document.getElementById("progEditor").classList.remove("show");
   var fr=document.getElementById("progFrame"); fr.src="about:blank";
   if(window._progBlob){ URL.revokeObjectURL(window._progBlob); window._progBlob=null; }
-  window.scrollTo(0,0);
+  jbScrollTop();
 }
 
 /* ---- startup ---- */
@@ -4076,32 +4123,7 @@ function runVatCheck(){
 
 </script>
 
-<nav class="bottom-nav">
-  <button class="bn-tab active" id="bn-programs" onclick="switchTab('programs')">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
-    <span class="bn-label">Programs</span>
-  </button>
-  <button class="bn-tab" id="bn-sessions" onclick="switchTab('sessions')">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-    <span class="bn-label">Sessions</span>
-  </button>
-  <button class="bn-tab" id="bn-mileage" onclick="switchTab('mileage')">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v4l3 3"/></svg>
-    <span class="bn-label">Mileage</span>
-  </button>
-  <button class="bn-tab" id="bn-finance" onclick="switchTab('finance')">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
-    <span class="bn-label">Finance</span>
-  </button>
-  <button class="bn-tab" id="bn-pending" onclick="switchTab('pending')">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8h1a4 4 0 0 1 0 8h-1"/><path d="M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8z"/><line x1="6" y1="1" x2="6" y2="4"/><line x1="10" y1="1" x2="10" y2="4"/><line x1="14" y1="1" x2="14" y2="4"/></svg>
-    <span class="bn-label">Pending</span><span class="pbadge" id="pbadge-bn"></span>
-  </button>
-  <button class="bn-tab" id="bn-actions" onclick="switchTab('actions')">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-    <span class="bn-label">Actions</span>
-  </button>
-</nav>
+
 
 </body>
 </html>
