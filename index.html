@@ -49,6 +49,8 @@ body{font-family:var(--sans);background:var(--warm);color:var(--dark);min-height
 .hr-big b{font-size:30px;color:var(--navy);}
 .hr-big span{font-size:13px;color:var(--grey);}
 .hr-trend{font-size:13px;margin:2px 0 10px;}
+.hr-months th,.hr-months td{padding:6px 4px;font-size:12.5px;}
+.hr-months th{font-size:10px;}
 .hr-key{display:flex;gap:14px;font-size:11px;color:var(--grey);margin:-4px 0 8px;}
 .hr-key i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px;}
 
@@ -264,7 +266,7 @@ body.modal-open{position:fixed;left:0;right:0;width:100%;overflow:hidden;}
 <div class="savebar"><span class="dot off" id="syncdot"></span><span id="savestate">Starting…</span></div>
 
 <div class="view" id="view-sessions">
-  <div class="actbar"><button class="primary" onclick="openQuickLog()">Log today</button><button class="ghost" onclick="openAdd()">+ Client</button><button class="ghost" onclick="openSessOverview()">Overview</button><button class="ghost" onclick="openBalanceSweep()">Push balances</button></div>
+  <div class="actbar"><button class="primary" onclick="openQuickLog()">Log today</button><button class="ghost" onclick="openAdd()">+ Client</button><button class="ghost" onclick="openHours()">Overview</button><button class="ghost" onclick="openBalanceSweep()">Push balances</button></div>
   <div class="summary" id="summary"></div>
   <div class="hours-wrap" id="hoursPill"></div>
   <div class="search-wrap"><input class="search-input" id="search" placeholder="Search client…" oninput="render()"></div>
@@ -1223,67 +1225,8 @@ function exportMileage(){ var rows=[["Date","Day","From","To","From PC","To PC",
 /* ---- finance ---- */
 function txnAmount(t){ return round2((Number(t.amountPre)||0)*((Number(t.pct)||0)/100)); }
 function weekStart(ds){ var d=new Date(ds+"T00:00:00"); var day=(d.getDay()+6)%7; d.setDate(d.getDate()-day); return ymd(d); }
-function soChart(labels, vals, curLast){
-  if(labels.length<2) return "";
-  var W=560,H=170,P={l:34,r:14,t:16,b:26};
-  var iw=W-P.l-P.r, ih=H-P.t-P.b;
-  var max=Math.max.apply(null,vals); if(max<=0) return "";
-  max=Math.max(5, Math.ceil(max/5)*5);
-  function X(i){ return P.l + i*iw/(labels.length-1); }
-  function Y(v){ return P.t + ih - (v/max)*ih; }
-  var s='<svg viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto;display:block;margin:4px 0 10px">';
-  [0,0.5,1].forEach(function(f){ var v=max*f,y=Y(v);
-    s+='<line x1="'+P.l+'" y1="'+y+'" x2="'+(W-P.r)+'" y2="'+y+'" stroke="rgba(0,0,0,0.10)" stroke-width="1"/>';
-    s+='<text x="'+(P.l-6)+'" y="'+(y+4)+'" text-anchor="end" font-size="10" fill="rgba(0,0,0,0.55)">'+(f===0.5&&max%2?v.toFixed(1):Math.round(v))+'</text>'; });
-  var pts=labels.map(function(l,i){ return X(i)+","+Y(vals[i]); });
-  s+='<polyline points="'+pts.join(" ")+'" fill="none" stroke="#2E86C1" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>';
-  var step=Math.ceil(labels.length/8);
-  labels.forEach(function(l,i){
-    var cur=(curLast && i===labels.length-1), x=X(i), y=Y(vals[i]);
-    s+='<circle cx="'+x+'" cy="'+y+'" r="3.5" fill="'+(cur?'#FAFCFE':'#1B3F6B')+'" stroke="#1B3F6B" stroke-width="2"/>';
-    if(i%step===0 || i===labels.length-1) s+='<text x="'+x+'" y="'+(H-8)+'" text-anchor="middle" font-size="10" fill="rgba(0,0,0,0.6)">'+l+(cur?"*":"")+'</text>';
-    s+='<text x="'+x+'" y="'+(y-8)+'" text-anchor="middle" font-size="10" font-weight="700" fill="#1B3F6B">'+(Math.round(vals[i]*100)/100)+'</text>';
-  });
-  s+='</svg>';
-  return s;
-}
-function openSessOverview(){
-  var byW={}, byM={};
-  Object.keys(data).forEach(function(c){
-    (data[c].entries||[]).forEach(function(e){
-      if(e.type!=="out" || !e.date) return;
-      var w=weekStart(e.date), mo=e.date.slice(0,7);
-      byW[w]=(byW[w]||0)+e.sessions; byM[mo]=(byM[mo]||0)+e.sessions;
-    });
-  });
-  var weeks=Object.keys(byW).sort(), months=Object.keys(byM).sort();
-  if(!weeks.length){ showModal('<h3>Sessions overview</h3><div class="hint">No delivered sessions logged yet.</div><div class="modal-btns"><button class="mb-cancel" onclick="closeModal()">Close</button></div>'); return; }
-  var first=weeks[0], last=weeks[weeks.length-1];
-  var allW=[]; var d=new Date(first+"T00:00:00");
-  while(true){ var k=ymd(d); allW.push(k); if(k>=last) break; d.setDate(d.getDate()+7); }
-  if(allW.length>16) allW=allW.slice(-16);
-  var curW=weekStart(today()), curMo=today().slice(0,7);
-  var wl=allW.map(function(w){ var p=w.split("-"),M=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]; return (+p[2])+" "+M[(+p[1])-1]; });
-  var wv=allW.map(function(w){ return byW[w]||0; });
-  var html='<button class="fo-x" onclick="closeModal()">\u00d7</button><h3>Sessions overview</h3>'+soChart(wl,wv,allW[allW.length-1]===curW);
-  var doneW=allW.filter(function(w){return w<curW;});
-  var avgW=doneW.length? doneW.reduce(function(a,w){return a+(byW[w]||0);},0)/doneW.length : 0;
-  html+='<div class="fo-wrap"><table class="fo-table"><tr><th>Month</th><th>Sessions</th><th>Per week (avg)</th></tr>';
-  var doneM=0,sumM=0;
-  months.forEach(function(mo){
-    var cur=(mo>=curMo), v=byM[mo];
-    if(!cur){ doneM++; sumM+=v; }
-    var p=mo.split("-"); var dim=new Date(+p[0],+p[1],0).getDate();
-    html+='<tr class="'+(cur?'fo-cur':'')+'"><td>'+monthLabel(mo)+(cur?' *':'')+'</td><td>'+(Math.round(v*100)/100)+'</td><td>'+(Math.round(v/dim*7*10)/10)+'</td></tr>';
-  });
-  if(doneM){ var aM=sumM/doneM;
-    html+='<tr class="fo-avg"><td>Avg ('+doneM+' mo)</td><td>'+(Math.round(aM*100)/100)+'</td><td>'+(Math.round(avgW*10)/10)+'</td></tr>'; }
-  html+='</table></div>';
-  if(doneW.length){ html+='<div class="fo-proj"><div class="mini-row"><span>Average per completed week ('+doneW.length+')</span><span>'+(Math.round(avgW*10)/10)+'</span></div></div>'; }
-  html+='<div class="hint" style="margin-top:8px">Delivered sessions only (Out entries). Weeks run Monday\u2013Sunday; chart shows the last '+allW.length+' weeks. * = in progress. The avg row\u2019s per-week figure is the true average over '+doneW.length+' completed weeks.</div>';
-  html+='<div class="modal-btns"><button class="mb-cancel" onclick="closeModal()">Close</button></div>';
-  showModal(html);
-}
+/* soChart + openSessOverview retired 8 Dec 2026: the Overview button opens the hours
+   window, which now carries the monthly table (hours_check.js months). */
 function monthLabel(mo){ var M=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]; var p=mo.split("-"); return M[(+p[1])-1]+" "+p[0]; }
 
 /* ── Hours pill (8 Dec 2026) ──
@@ -1347,7 +1290,7 @@ function renderHoursPill(){
 }
 function hoursPillTick(){ if(_hoursIn) hoursCalc(); renderHoursPill(); hoursRefresh(false); }
 function hoursChart(weeks, avg){
-  var W=560,H=180,P={l:30,r:10,t:16,b:24}, iw=W-P.l-P.r, ih=H-P.t-P.b, n=weeks.length;
+  var W=560,H=190,P={l:30,r:10,t:22,b:24}, iw=W-P.l-P.r, ih=H-P.t-P.b, n=weeks.length;
   var max=Math.max.apply(null,weeks.map(function(w){return w.total;}).concat([avg,5]));
   max=Math.ceil(max/10)*10;
   function Y(v){ return P.t+ih-(v/max)*ih; }
@@ -1359,7 +1302,7 @@ function hoursChart(weeks, avg){
     var x=P.l+(i+0.5)*iw/n-bw/2, yp=Y(w.pt), yt=Y(w.total);
     s+='<rect x="'+x+'" y="'+yp+'" width="'+bw+'" height="'+(Y(0)-yp)+'" fill="#1B3F6B" rx="2"/>';
     if(w.cls>0) s+='<rect x="'+x+'" y="'+yt+'" width="'+bw+'" height="'+(yp-yt)+'" fill="#8EC3E6" rx="2"/>';
-    if(!w.classesKnown) s+='<text x="'+(x+bw/2)+'" y="'+(yt-4)+'" text-anchor="middle" font-size="10" fill="rgba(0,0,0,0.5)">?</text>';
+    if(w.total>0) s+='<text x="'+(x+bw/2)+'" y="'+(yt-4)+'" text-anchor="middle" font-size="10" font-weight="700" fill="#1B3F6B">'+hoursFmt(w.total)+(w.classesKnown?'':'?')+'</text>';
     if(i%2===n%2 || i===n-1) s+='<text x="'+(x+bw/2)+'" y="'+(H-7)+'" text-anchor="middle" font-size="10" fill="rgba(0,0,0,0.6)">'+hoursWk(w.week)+'</text>';
   });
   var ya=Y(avg);
@@ -1390,7 +1333,15 @@ function openHours(){
     html+=row("Classes a week (12-week avg)",hoursFmt(r.avg12cls));
     html+=row("Busiest week",hoursFmt(r.busiest.total)+' <small style="font-weight:400;opacity:.65">w/c '+hoursWk(r.busiest.week)+'</small>');
     html+=row("Quietest week",hoursFmt(r.quietest.total)+' <small style="font-weight:400;opacity:.65">w/c '+hoursWk(r.quietest.week)+'</small>');
-    var note='PT is the booked length of each session logged (Ken and Anna’s slot counts 1.5). A chargeable cancellation is taken back off, as it was charged but not coached. Classes count '+r.classMinutes+' minutes each and are added at each round-up, so this week’s figure runs to the last round-up. Steady means within '+r.steadyPct+'% either way.';
+    if(r.months&&r.months.length){
+      html+='<div class="fo-wrap" style="margin-top:12px"><table class="fo-table hr-months"><tr><th>Month</th><th>PT</th><th>Classes</th><th>Total</th><th>A week</th></tr>';
+      r.months.forEach(function(m){
+        html+='<tr class="'+(m.current?'fo-cur':'')+'"><td>'+monthLabel(m.month).slice(0,3)+' \u2019'+m.month.slice(2,4)+(m.current?' *':'')+'</td><td>'+hoursFmt(m.pt)+'</td><td>'+(m.classesKnown?m.classes:'\u2013')+'</td><td>'+(m.classesKnown?hoursFmt(m.total):'<span style="opacity:.6">'+hoursFmt(m.total)+'</span>')+'</td><td>'+m.perWeek+'</td></tr>';
+      });
+      if(r.monthsDone) html+='<tr class="fo-avg"><td>Avg ('+r.monthsDone+')</td><td>'+hoursFmt(r.monthAvgPt)+'</td><td></td><td>'+(r.monthAvgTotal!=null?hoursFmt(r.monthAvgTotal):'\u2013')+'</td><td></td></tr>';
+      html+='</table></div>';
+    }
+    var note='PT is the booked length of each session logged (Ken and Anna’s slot counts 1.5). A chargeable cancellation is taken back off, as it was charged but not coached. Classes count '+r.classMinutes+' minutes each and are added at each round-up, so this week’s figure runs to the last round-up. Steady means within '+r.steadyPct+'% either way. In the months, classes count from the start of the class record; earlier months show PT only (a dash in Classes, total in grey), and the average total uses only the months with classes ('+r.monthsKnown+'). * = in progress.';
     if(!r.classFile) note='Class counts could not be read, so classes show as none. '+note;
     else if(r.classGap) note='A ? marks a week from before the class record starts. '+note;
     html+='<div class="hint" style="margin-top:8px">'+note+'</div>';
