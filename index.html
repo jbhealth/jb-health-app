@@ -36,6 +36,22 @@ body{font-family:var(--sans);background:var(--warm);color:var(--dark);min-height
 .view{display:none;}.view.active{display:block;}
 .summary{max-width:760px;margin:0 auto;padding:12px 18px 0;display:flex;gap:9px;flex-wrap:wrap;}
 .sum-card{flex:1 1 0;min-width:0;background:#fff;border:1px solid var(--border);border-radius:12px;padding:13px 15px;}
+/* hours pill (8 Dec 2026): maths in masters/system/hours_check.js */
+.hours-wrap{max-width:760px;margin:0 auto;padding:9px 18px 0;}
+.hours-pill{width:100%;display:flex;align-items:center;gap:10px;background:#fff;border:1px solid var(--border);border-radius:24px;padding:10px 16px;font-family:var(--sans);cursor:pointer;text-align:left;}
+.hours-pill:active{opacity:.7;}
+.hp-l{flex:1;min-width:0;font-size:12px;color:var(--grey);}
+.hp-v{font-size:17px;font-weight:700;color:var(--navy);}
+.hp-t{font-size:11.5px;font-weight:600;padding:3px 9px;border-radius:12px;background:#EEF2F6;color:var(--grey);white-space:nowrap;}
+.hp-t.up{background:var(--credit);color:var(--green);}
+.hp-t.down{background:var(--owe);color:var(--red);}
+.hr-big{display:flex;align-items:baseline;gap:8px;margin:2px 0 4px;}
+.hr-big b{font-size:30px;color:var(--navy);}
+.hr-big span{font-size:13px;color:var(--grey);}
+.hr-trend{font-size:13px;margin:2px 0 10px;}
+.hr-key{display:flex;gap:14px;font-size:11px;color:var(--grey);margin:-4px 0 8px;}
+.hr-key i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px;}
+
 .sum-num{font-family:var(--serif);font-size:clamp(14px,4.4vw,23px);font-weight:700;color:var(--navy);line-height:1.15;overflow-wrap:anywhere;}
 .sum-num.owe,.sum-num.red{color:var(--red);}.sum-num.credit,.sum-num.green{color:var(--green);}
 .sum-label{font-size:10.5px;color:var(--grey);text-transform:uppercase;letter-spacing:0.07em;margin-top:2px;}
@@ -250,6 +266,7 @@ body.modal-open{position:fixed;left:0;right:0;width:100%;overflow:hidden;}
 <div class="view" id="view-sessions">
   <div class="actbar"><button class="primary" onclick="openQuickLog()">Log today</button><button class="ghost" onclick="openAdd()">+ Client</button><button class="ghost" onclick="openSessOverview()">Overview</button><button class="ghost" onclick="openBalanceSweep()">Push balances</button></div>
   <div class="summary" id="summary"></div>
+  <div class="hours-wrap" id="hoursPill"></div>
   <div class="search-wrap"><input class="search-input" id="search" placeholder="Search client…" oninput="render()"></div>
   <div class="list" id="list"></div>
   <div class="note">Balance = sessions paid in minus sessions delivered. Green = in credit, red = owes you. Part-sessions are fine (e.g. 1.75). Changes save to this device instantly and sync to GitHub when connected. Client-page balance pills update when you tap <strong>Push balances</strong>.</div>
@@ -975,6 +992,7 @@ function render(){
   document.getElementById("summary").innerHTML='<div class="sum-card"><div class="sum-num owe">'+fmt(owe)+'</div><div class="sum-label">Sessions owed to you</div></div>'+
     '<div class="sum-card"><div class="sum-num">'+owingCount+'</div><div class="sum-label">Clients owing</div></div>'+
     '<div class="sum-card"><div class="sum-num credit">'+fmt(credit)+'</div><div class="sum-label">Sessions in credit</div></div>';
+  try{ hoursPillTick(); }catch(e){}
   var q=(document.getElementById("search").value||"").toLowerCase();
   var openNodes=document.querySelectorAll("#view-sessions .client.open"),open={};
   for(var k=0;k<openNodes.length;k++){ open[openNodes[k].getAttribute("data-code")]=1; }
@@ -1267,6 +1285,119 @@ function openSessOverview(){
   showModal(html);
 }
 function monthLabel(mo){ var M=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]; var p=mo.split("-"); return M[(+p[1])-1]+" "+p[0]; }
+
+/* ── Hours pill (8 Dec 2026) ──
+   Hours delivered a week, PT + classes, rolling 12 full weeks. The maths lives ONCE
+   in masters/system/hours_check.js (loaded like vat_check.js, never re-ported here).
+   PT comes from this app's own sessions data; classes from jb-health-data
+   class-weeks.json (the round-up adds each day's count); chargeable cancellations
+   and the client flags are read so a charged-not-coached session and the dummy are
+   left out. Those three are re-read at most every 10 minutes; the sum itself is
+   redone from the sessions on this phone every time, so a sync or a logged
+   session shows at once. */
+var _hoursRes=null,_hoursIn=null,_hoursAt=0,_hoursBusy=null;
+function loadHoursCheck(){
+  if(typeof window.hoursCompute==="function") return Promise.resolve(true);
+  return _cpFetch(PCFG.masters,"system/hours_check.js","jbh_hourscheck",false).then(function(src){
+    if(!src) return false;
+    try{ (new Function(src))(); }catch(e){ return false; }
+    return typeof window.hoursCompute==="function";
+  });
+}
+function hoursCalc(){
+  if(!_hoursIn||typeof window.hoursCompute!=="function") return null;
+  try{
+    var r=window.hoursCompute({sessions:data,cancellations:_hoursIn.canc,classWeeks:_hoursIn.cls,flags:_hoursIn.flags,today:today()});
+    r.classFile=_hoursIn.clsOk;
+    _hoursRes=r;
+    lsSet("jbh_hours_last",JSON.stringify({v:r.lastWeek.total,t:r.trend,p:r.trendPct}));
+    return r;
+  }catch(e){ return null; }
+}
+function hoursRefresh(force){
+  if(_hoursBusy) return _hoursBusy;
+  if(!force && _hoursIn && Date.now()-_hoursAt<600000) return Promise.resolve(hoursCalc());
+  if(!progToken()) return Promise.resolve(null);
+  _hoursBusy=Promise.all([
+    loadHoursCheck(),
+    _cpFetch("jb-health-data","class-weeks.json","jbh_classweeks",true),
+    _cpFetch("jb-health-data","cancellations.json","jbh_cancellations",true),
+    _cpFetch(PCFG.masters,"system/00_-_client_flags.json","jbh_clientflags",true)
+  ]).then(function(a){
+    if(!a[0]) return null;
+    _hoursIn={cls:a[1]||{},clsOk:!!a[1],canc:a[2]||[],flags:a[3]||{}}; _hoursAt=Date.now();
+    return hoursCalc();
+  }).catch(function(){ return null; }).then(function(r){ _hoursBusy=null; renderHoursPill(); return r; });
+  return _hoursBusy;
+}
+function hoursFmt(n){ n=Math.round((+n||0)*100)/100; return (n%1===0?String(n):n.toFixed(2).replace(/0$/,"")); }
+function hoursWk(iso){ var M=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]; var p=String(iso).split("-"); return (+p[2])+" "+M[(+p[1])-1]; }
+function hoursTrendTag(t,p){
+  if(t==="up") return '<span class="hp-t up">▲ up'+(p!=null?' '+Math.abs(p)+'%':'')+'</span>';
+  if(t==="down") return '<span class="hp-t down">▼ down'+(p!=null?' '+Math.abs(p)+'%':'')+'</span>';
+  return '<span class="hp-t">▶ steady</span>';
+}
+function renderHoursPill(){
+  var el=document.getElementById("hoursPill"); if(!el) return;
+  var r=_hoursRes, last=null;
+  if(!r){ try{ last=JSON.parse(lsGet("jbh_hours_last")||"null"); }catch(e){} }
+  var v=r?r.lastWeek.total:(last?last.v:null), t=r?r.trend:(last?last.t:null), p=r?r.trendPct:(last?last.p:null);
+  el.innerHTML='<button class="hours-pill" onclick="openHours()"><span class="hp-l">Hours delivered last week</span>'
+    +'<span class="hp-v">'+(v==null?'\u2026':hoursFmt(v))+'</span>'+(t?hoursTrendTag(t,p):'')+'</button>';
+}
+function hoursPillTick(){ if(_hoursIn) hoursCalc(); renderHoursPill(); hoursRefresh(false); }
+function hoursChart(weeks, avg){
+  var W=560,H=180,P={l:30,r:10,t:16,b:24}, iw=W-P.l-P.r, ih=H-P.t-P.b, n=weeks.length;
+  var max=Math.max.apply(null,weeks.map(function(w){return w.total;}).concat([avg,5]));
+  max=Math.ceil(max/10)*10;
+  function Y(v){ return P.t+ih-(v/max)*ih; }
+  var bw=iw/n*0.68, s='<svg viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto;display:block;margin:4px 0 6px">';
+  [0,0.5,1].forEach(function(f){ var v=max*f,y=Y(v);
+    s+='<line x1="'+P.l+'" y1="'+y+'" x2="'+(W-P.r)+'" y2="'+y+'" stroke="rgba(0,0,0,0.08)"/>';
+    s+='<text x="'+(P.l-5)+'" y="'+(y+4)+'" text-anchor="end" font-size="10" fill="rgba(0,0,0,0.5)">'+Math.round(v)+'</text>'; });
+  weeks.forEach(function(w,i){
+    var x=P.l+(i+0.5)*iw/n-bw/2, yp=Y(w.pt), yt=Y(w.total);
+    s+='<rect x="'+x+'" y="'+yp+'" width="'+bw+'" height="'+(Y(0)-yp)+'" fill="#1B3F6B" rx="2"/>';
+    if(w.cls>0) s+='<rect x="'+x+'" y="'+yt+'" width="'+bw+'" height="'+(yp-yt)+'" fill="#8EC3E6" rx="2"/>';
+    if(!w.classesKnown) s+='<text x="'+(x+bw/2)+'" y="'+(yt-4)+'" text-anchor="middle" font-size="10" fill="rgba(0,0,0,0.5)">?</text>';
+    if(i%2===n%2 || i===n-1) s+='<text x="'+(x+bw/2)+'" y="'+(H-7)+'" text-anchor="middle" font-size="10" fill="rgba(0,0,0,0.6)">'+hoursWk(w.week)+'</text>';
+  });
+  var ya=Y(avg);
+  s+='<line x1="'+P.l+'" y1="'+ya+'" x2="'+(W-P.r)+'" y2="'+ya+'" stroke="#2E9E6B" stroke-width="1.5" stroke-dasharray="5 4"/>';
+  return s+'</svg>';
+}
+function openHours(){
+  showModal('<button class="fo-x" onclick="closeModal()">×</button><h3>Hours delivered</h3><div class="hint">Working it out…</div>');
+  hoursRefresh(true).then(function(r){
+    if(!document.getElementById("modal").classList.contains("show")) return;
+    if(!r){ showModal('<button class="fo-x" onclick="closeModal()">×</button><h3>Hours delivered</h3><div class="hint">'+(progToken()?'Could not read the figures (offline, and nothing saved on this phone yet).':'Set your GitHub token first (Programs tab).')+'</div><div class="modal-btns"><button class="mb-cancel" onclick="closeModal()">Close</button></div>'); return; }
+    function row(l,v){ return '<div class="mini-row"><span>'+l+'</span><span>'+v+'</span></div>'; }
+    var lw=r.lastWeek, d=r.vsAvg12;
+    var vs=Math.abs(d)<0.01?'right on your 12-week average':(hoursFmt(Math.abs(d))+(d>0?' above':' below')+' your 12-week average');
+    var tc=r.trend==="up"?"var(--green)":r.trend==="down"?"var(--red)":"var(--grey)";
+    var tw=r.trend==="up"?"Going up":r.trend==="down"?"Going down":"Steady";
+    var html='<button class="fo-x" onclick="closeModal()">×</button><h3>Hours delivered</h3>';
+    html+='<div class="hr-big"><b>'+hoursFmt(lw.total)+'</b><span>hours last week (w/c '+hoursWk(lw.week)+')</span></div>';
+    html+='<div class="hint" style="margin:0 0 6px">'+vs+'</div>';
+    html+='<div class="hr-trend"><b style="color:'+tc+'">'+tw+(r.trendPct!=null&&r.trend!=="steady"?' '+Math.abs(r.trendPct)+'%':'')+'</b>: the last 4 weeks averaged '+hoursFmt(r.avg4)+', the 4 before '+hoursFmt(r.avgPrev4)+'</div>';
+    html+=hoursChart(r.weeks,r.avg12);
+    html+='<div class="hr-key"><span><i style="background:#1B3F6B"></i>PT</span><span><i style="background:#8EC3E6"></i>Classes</span><span><i style="background:#2E9E6B;height:2px;vertical-align:3px"></i>12-week average</span></div>';
+    html+=row("This week so far",hoursFmt(r.current.total));
+    html+=row("Last week",hoursFmt(lw.total)+' <small style="font-weight:400;opacity:.65">('+hoursFmt(lw.pt)+' PT · '+lw.classes+' class'+(lw.classes===1?'':'es')+')</small>');
+    html+=row("4-week average",hoursFmt(r.avg4));
+    html+=row("12-week average",hoursFmt(r.avg12));
+    html+=row("PT a week (12-week avg)",hoursFmt(r.avg12pt));
+    html+=row("Classes a week (12-week avg)",hoursFmt(r.avg12cls));
+    html+=row("Busiest week",hoursFmt(r.busiest.total)+' <small style="font-weight:400;opacity:.65">w/c '+hoursWk(r.busiest.week)+'</small>');
+    html+=row("Quietest week",hoursFmt(r.quietest.total)+' <small style="font-weight:400;opacity:.65">w/c '+hoursWk(r.quietest.week)+'</small>');
+    var note='PT is the booked length of each session logged (Ken and Anna’s slot counts 1.5). A chargeable cancellation is taken back off, as it was charged but not coached. Classes count '+r.classMinutes+' minutes each and are added at each round-up, so this week’s figure runs to the last round-up. Steady means within '+r.steadyPct+'% either way.';
+    if(!r.classFile) note='Class counts could not be read, so classes show as none. '+note;
+    else if(r.classGap) note='A ? marks a week from before the class record starts. '+note;
+    html+='<div class="hint" style="margin-top:8px">'+note+'</div>';
+    html+='<div class="modal-btns"><button class="mb-cancel" onclick="closeModal()">Close</button></div>';
+    showModal(html);
+  });
+}
 function foChart(months, by, curMo){
   if(months.length<2) return "";
   var W=560,H=170,P={l:46,r:14,t:14,b:26};
@@ -1630,9 +1761,18 @@ function jbScrollTop(){ window.scrollTo(0,0); var sc=document.getElementById("ap
    pinned to the screen. Still skipped while a box has the keyboard. */
 (function(){
   var vv=window.visualViewport, timers=[], mq=window.matchMedia("(max-width: 767px)");
+  /* 8 Dec 2026: a reps/sets/weight pill in the master is a contenteditable span
+     inside the editor's iframe, so the page's own focus sits on the IFRAME. That
+     never counted as typing, so every keyboard scroll iOS made to keep the pill in
+     view was snapped back to the top, and iOS scrolled again: the jumping and
+     flashing while typing in a pill. Both now count as typing. */
+  function editable(el){ return !!el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable===true); }
   function typing(){
     var a=document.activeElement;
-    if(!a||!/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return false;
+    if(a&&a.tagName==="IFRAME"){
+      try{ var d=a.contentDocument, b=d&&d.activeElement; return editable(b)&&b.isConnected; }catch(e){ return false; }
+    }
+    if(!editable(a)) return false;
     if(!a.isConnected||!a.getClientRects().length){ try{ a.blur(); }catch(e){} return false; }
     return true;
   }
