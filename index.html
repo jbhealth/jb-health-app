@@ -1768,7 +1768,7 @@ function liveSig(htmlStr){
   return sig.join("~~");
 }
 
-/* Like liveSig but also captures trainer notes + session notes, so a draft can be
+/* Like liveSig but also captures weights, trainer notes + session notes, so a draft can be
    compared to the GitHub version to tell a REAL edit (notes/reps/exercises changed)
    from a phantom (just tapped around). Volatile autosize heights are not serialised. */
 function editSig(htmlStr){
@@ -1779,9 +1779,12 @@ function editSig(htmlStr){
     var st=val(card.querySelector(".badge-input, .badge-sets"));
     var nt=val(card.querySelector(".trainer-note-input"));
     var cu=val(card.querySelector(".client-cue-input"));
+    /* the weight (9 Dec 2026): a weight changed on its own was read as no edit, so its
+       draft was thrown away */
+    var wt=val(card.querySelector(".badge-weight")||card.querySelectorAll(".badge-input")[1]);
     /* two-box masters (data-first plan 3a): Claude's box is part of the master too */
     var cn=val(card.querySelector(".trainer-note-claude"));
-    sig.push(nm.trim()+"|"+st.trim()+"|"+nt.trim()+"|"+cu.trim()+(cn.trim()?"|C|"+cn.trim():""));
+    sig.push(nm.trim()+"|"+st.trim()+"|"+wt.trim()+"|"+nt.trim()+"|"+cu.trim()+(cn.trim()?"|C|"+cn.trim():""));
   });
   d.querySelectorAll(".session-note-input").forEach(function(s){ sig.push("S|"+val(s).trim()); });
   d.querySelectorAll(".session-note-claude").forEach(function(s){ if(val(s).trim()) sig.push("SC|"+val(s).trim()); });
@@ -1894,12 +1897,63 @@ async function cacheMaster(code,html,version){
 async function cachedMaster(code){
   try{ var c=await caches.open(MASTER_CACHE); var r=await c.match("/masters/"+code); return r? await r.json() : null; }catch(e){ return null; }
 }
+/* The master a draft was made on, kept when a newer one is opened (9 Dec 2026), so
+   the draft's edits can still be worked out and sent as changes. */
+async function keepDraftBase(code,newVersion){
+  var c=await cachedMaster(code);
+  if(!c || c.version===newVersion || lsGet("jbh_draftbase_"+code)!=="s:"+c.version) return;
+  try{ var k=await caches.open(MASTER_CACHE);
+    await k.put("/draft-base/"+code, new Response(JSON.stringify(c),{headers:{"content-type":"application/json"}})); }catch(e){}
+}
+async function masterAsOpened(code,version){
+  var c=await cachedMaster(code);
+  if(c && c.version===version) return c;
+  try{ var k=await caches.open(MASTER_CACHE), r=await k.match("/draft-base/"+code), b=r?await r.json():null;
+    return b && b.version===version ? b : null; }catch(e){ return null; }
+}
 function whenText(ms){ try{ return new Date(ms).toLocaleString("en-GB",{weekday:"short",day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}); }catch(e){ return "earlier"; } }
 
 /* The draft for a master is tied to what it was opened from: a GitHub blob sha, or
    "s:" and the record's version on the server. A draft from the other route is never
    dropped unasked. */
 function baseId(){ return curMaster ? (curMaster.src==="server" ? "s:"+curMaster.version : curMaster.sha) : ""; }
+
+/* Edits on this phone that were never saved: the draft, or, with no draft, the newest
+   ones set aside when James opened the server's version and chose to keep them. */
+function unsavedEdits(code){
+  var d=lsGet("jbh_draft_"+code);
+  if(d) return {html:d, base:lsGet("jbh_draftbase_"+code)||"", time:parseInt(lsGet("jbh_drafttime_"+code)||"0",10), parked:null};
+  var best=null;
+  parkedKeys().forEach(function(k){
+    try{ var p=JSON.parse(lsGet(k)); if(p.code===code && (!best || p.time>best.time)) best={html:p.html, base:p.base||"", time:p.time, parked:k}; }catch(e){}
+  });
+  return best;
+}
+function parkedKeys(){
+  var out=[]; try{ for(var i=0;i<localStorage.length;i++){ var k=localStorage.key(i); if(k && k.indexOf("jbh_parked_")===0) out.push(k); } }catch(e){}
+  return out;
+}
+function dropUnsaved(code,un){ if(un.parked) lsDel(un.parked); else dropDraft(code); }
+/* Set the draft aside, so it is not written over by new edits. False when the phone has
+   no room: the draft is then left exactly as it was. */
+function parkDraft(code){
+  var d=lsGet("jbh_draft_"+code), b=lsGet("jbh_draftbase_"+code), t=lsGet("jbh_drafttime_"+code), k="jbh_parked_"+code+"_"+Date.now();
+  dropDraft(code);
+  if(lsSet(k,JSON.stringify({code:code, html:d, base:b||"", time:parseInt(t||"0",10)||Date.now()}))) return true;
+  lsDel(k); lsSet("jbh_draft_"+code,d); if(b) lsSet("jbh_draftbase_"+code,b); if(t) lsSet("jbh_drafttime_"+code,t);
+  return false;
+}
+function liveTitles(html){
+  var d=new DOMParser().parseFromString(html,"text/html");
+  return _livePanels(d).map(function(p){ return _txt(p.querySelector(".program-title")).trim(); }).filter(Boolean).join(", ");
+}
+function unsavedWords(code,un,older,where,nowHtml){
+  var w=code+" has edits on this phone that were never saved"+(un.time?", from "+whenText(un.time):"")+".";
+  var a=liveTitles(un.html), b=liveTitles(nowHtml), W=where.charAt(0).toUpperCase()+where.slice(1);
+  if(a!==b) w+="\n\nThey are on "+a+". "+W+" now has "+b+".";
+  else if(older) w+="\n\n"+W+"\u2019s copy has changed since you made them.";
+  return w;
+}
 
 async function openMaster(code){
   if(mastersFrom()==="server" && appKey()){
@@ -1929,8 +1983,10 @@ async function openFromServer(code){
     setSave("warn","Couldn\u2019t load "+code+" master from the JB Health server ("+res.status+")."); return true;
   }
   var j=await res.json();
-  cacheMaster(code,j.html,j.version);
-  showMaster(code,j.html,{src:"server",version:j.version});
+  await keepDraftBase(code,j.version);
+  await cacheMaster(code,j.html,j.version);
+  var un=unsavedEdits(code), asOpened=un && un.base.indexOf("s:")===0 ? await masterAsOpened(code,un.base.slice(2)) : null;
+  showMaster(code,j.html,{src:"server",version:j.version,draftBase:asOpened?asOpened.html:null});
   return true;
 }
 
@@ -1970,21 +2026,35 @@ function showMaster(code, ghHtml, from){
         setSave("warn","Discarded an empty local draft \u2014 loaded the "+where+" version.");
       }
     }
-    if(draft){
-      var dbase=lsGet("jbh_draftbase_"+code);
-      var sameRoute=dbase && ((dbase.indexOf("s:")===0)===(from.src==="server"));
-      if(sameRoute && dbase!==base){
-        // the master has moved on since this draft was made — the master wins, no prompt
-        dropDraft(code);
-        setSave("","Local draft was out of date \u2014 loaded the "+where+" version.");
-      } else if(editSig(draft)===curMaster.baseSig){
-        // draft has no real changes vs the master — discard silently
-        dropDraft(code);
-      } else if(confirm("Restore your unsaved local edits for "+code+"?\n\nOK = keep your edits\nCancel = use the "+where+" version")){
-        mhtml=draft;
-        if(!sameRoute) lsSet("jbh_draftbase_"+code,base);
-      } else {
-        dropDraft(code);
+    /* Edits never saved are never thrown away unasked (James, 9 Dec 2026: a
+       draft made on an older master was binned here without a word). Only a draft that says the same as the server's copy,
+       or the same as the master it was made on, goes quietly: it holds no edit. */
+    var un=unsavedEdits(code);
+    if(un){
+      var sameRoute=un.base && ((un.base.indexOf("s:")===0)===(from.src==="server"));
+      var older=!!(sameRoute && un.base!==base), sig=editSig(un.html);
+      if(sig===curMaster.baseSig || (older && from.draftBase && sig===editSig(from.draftBase))){
+        dropUnsaved(code,un);
+      } else if(confirm(unsavedWords(code,un,older,where,ghHtml)+"\n\nOK = open your edits\nCancel = open "+where+"\u2019s version")){
+        mhtml=un.html;
+        if(older){
+          /* they keep the version they were made on: Push sends them as changes against
+             it, and the server saves them or says what clashes */
+          if(from.src==="server") curMaster.version=un.base.slice(2); else curMaster.sha=un.base;
+          curMaster.baseSig=from.draftBase?editSig(from.draftBase):undefined;
+          curMaster.cardsOrig=(mhtml.match(/class="exercise-card/g)||[]).length;
+        }
+        if(un.parked || !sameRoute){
+          if(un.parked) lsDel(un.parked);
+          lsSet("jbh_draft_"+code,un.html); lsSet("jbh_draftbase_"+code,sameRoute?un.base:base); lsSet("jbh_drafttime_"+code,String(un.time||Date.now()));
+        }
+      } else if(confirm("Bin your unsaved edits for "+code+"?\n\nOK = bin them for good\nCancel = keep them on this phone")){
+        dropUnsaved(code,un);
+      } else if(!un.parked && !parkDraft(code)){
+        /* no room to set them aside: they stay open rather than be lost */
+        alert("This phone is out of space, so your edits can\u2019t be set aside. They are open instead.");
+        mhtml=un.html;
+        if(older){ if(from.src==="server") curMaster.version=un.base.slice(2); else curMaster.sha=un.base; curMaster.baseSig=undefined; }
       }
     }
     /* part 6b: a master opened fresh from the server has its cards' places marked,
@@ -2740,23 +2810,28 @@ function saveDraft(code){
   setSave("","Draft saved on device \u2713");
 }
 /* Drafts used to live forever, one per client at 40-220KB. Together with the cached
-   picker they fill iOS's ~5MB allowance, after which every save fails. Prune anything
-   older than 7 days. Drafts with no timestamp are pre-existing: stamp, don't kill. */
+   picker they fill iOS's ~5MB allowance, after which every save fails. So anything older
+   than 7 days is asked about (9 Dec 2026: it used to go without a word); kept ones are
+   asked about again a week later. Drafts with no timestamp are pre-existing: stamp them. */
 function pruneDrafts(){
   try{
-    var now=Date.now(), keep=7*864e5, kill=[], i, k, code, t;
+    var now=Date.now(), keep=7*864e5, old=[], i, k;
     for(i=0;i<localStorage.length;i++){
       k=localStorage.key(i);
-      if(!k || k.indexOf("jbh_draft_")!==0) continue;
-      code=k.slice(10);
-      t=parseInt(lsGet("jbh_drafttime_"+code)||"0",10);
-      if(!t){ lsSet("jbh_drafttime_"+code,String(now)); continue; }
-      if((now-t)>keep) kill.push(code);
+      if(k && (k.indexOf("jbh_draft_")===0 || k.indexOf("jbh_parked_")===0)) old.push(k);
     }
-    for(i=0;i<kill.length;i++){
-      if(lsGet("jbh_lg_code")===kill[i]){ lsDel("jbh_lg_code"); lsDel("jbh_lg_html"); }
-      dropDraft(kill[i]);
-    }
+    old.forEach(function(k){
+      var parked=k.indexOf("jbh_parked_")===0, code=k.slice(10), t=0;
+      if(parked){ try{ var p=JSON.parse(lsGet(k)); code=p.code; t=p.time; }catch(e){ lsDel(k); return; } }
+      else{ t=parseInt(lsGet("jbh_drafttime_"+code)||"0",10); if(!t){ lsSet("jbh_drafttime_"+code,String(now)); return; } }
+      var asked=parseInt(lsGet("jbh_keptold_"+k)||"0",10);
+      if((now-Math.max(t,asked))<=keep) return;
+      if(!confirm(code+" has edits on this phone that were never saved, from "+whenText(t)+".\n\nOK = bin them for good\nCancel = keep them")){ lsSet("jbh_keptold_"+k,String(now)); return; }
+      lsDel("jbh_keptold_"+k);
+      if(parked){ lsDel(k); return; }
+      if(lsGet("jbh_lg_code")===code){ lsDel("jbh_lg_code"); lsDel("jbh_lg_html"); }
+      dropDraft(code);
+    });
   }catch(e){}
 }
 
@@ -2986,7 +3061,7 @@ function buildChanges(baseHtml, nowHtml){
   return {programmes:progs, changes:changes};
 }
 async function pushChangesToServer(mhtml, tab){
-  var code=curMaster.code, c=await cachedMaster(code), nowHtml, built;
+  var code=curMaster.code, c=await masterAsOpened(code,curMaster.version), nowHtml, built;
   try{ nowHtml=exportMasterHtml(document.getElementById("progFrame"), true); }catch(e){ nowHtml=""; }
   if(!c || c.version!==curMaster.version) built={whole:"the copy of the master as opened is not on this device"};
   else { try{ built=buildChanges(c.html, nowHtml); }catch(e){ built={whole:"the page could not be read ("+((e&&e.message)||e)+")"}; } }
