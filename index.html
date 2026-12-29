@@ -295,7 +295,7 @@ body.modal-open{position:fixed;left:0;right:0;width:100%;overflow:hidden;}
   <div class="list" id="pendingList" style="padding-bottom:0"><div class="note">Tap Refresh to load client submissions.</div></div>
   <div class="list" id="intakeList" style="padding-top:0;padding-bottom:0"></div>
   <div class="list" id="summaryList" style="padding-top:0"></div>
-  <div class="note">Client-submitted loads land here for approval: <b>Approve</b> archives the full workout to their page (or flags it for the roundup); <b>Reject</b> discards it. New <b>intake forms</b> from Tally appear below the logs; <b>Done</b> clears one once you've acted on it.</div>
+  <div class="note">Client-submitted loads land here for approval: <b>Approve</b> archives the full workout to their page (or flags it for the roundup); <b>Reject</b> discards it. With two or more waiting, <b>Ingest all</b> takes them one after another, oldest first. New <b>intake forms</b> from Tally appear below the logs; <b>Done</b> clears one once you've acted on it.</div>
 </div>
 
 <div class="view active" id="view-programs">
@@ -3173,6 +3173,65 @@ async function resolvePending(key){
    goes back to waiting and the app says so; nothing is written (5e).
    An older JB Health Worker without /approve answers 404: then the previous
    dispatch-and-wait path below runs unchanged. */
+function pendPost(path,key){ return fetch(WORKER+path,{method:"POST",
+  headers:{"content-type":"application/json","x-jb-admin":adminTok()},body:JSON.stringify({key:key})}); }
+function dispatchIngest(inputs){ return fetch("https://api.github.com/repos/"+PCFG.owner+"/"+PCFG.masters+"/actions/workflows/ingest.yml/dispatches",{
+  method:"POST",headers:progHeaders(),body:JSON.stringify({ref:PCFG.branch,inputs:inputs})})
+  .then(function(d){ if(!d.ok&&d.status!==204) throw new Error("dispatch "+d.status); }); }
+/* Ingest all (James, 29 Dec 2026). Every log that could be approved goes, oldest
+   first, to ONE ingest run, which takes them one after another, so no two are ever
+   being saved at once. Each is marked with its own ticket first, exactly as Approve
+   does, so each card and each notification says how that log went; a flagged one
+   stays here with its reason and the rest carry on. Logs already left for the
+   roundup are not sent. Up to 12 go at once (the ingest's own limit) and no more
+   than GitHub will take in one message; any over that stay here for a second tap. */
+var INGEST_ALL_MAX=12, INGEST_ALL_CHARS=50000;
+function readyLogs(items){
+  return items.filter(function(it){ return !it.state||it.state==="waiting"||it.state==="failed"; })
+    .sort(function(a,b){ return String(a.received||"")<String(b.received||"")?-1:1; });
+}
+function ingestAllPick(items){
+  var out=[],n=2;
+  readyLogs(items).some(function(it){
+    n+=JSON.stringify({key:it.key,ticket:"0".repeat(48),code:it.code,date:it.date,records:it.records||[]}).length+1;
+    if(out.length>=INGEST_ALL_MAX||n>INGEST_ALL_CHARS) return true;
+    out.push(it); return false;
+  });
+  return out;
+}
+async function ingestAll(items){
+  var batch=[],missed=0;
+  for(var i=0;i<items.length;i++){
+    var it=items[i];
+    try{
+      var r=await pendPost("/approve",it.key), j=null; try{ j=await r.json(); }catch(e){}
+      if(r.status===409){ holdState(it.key,"ingesting"); continue; }      /* already going */
+      if(r.status===410){ _gone[it.key]=Date.now(); continue; }
+      if(!r.ok||!j||!j.ticket) throw new Error("endpoint "+r.status);
+      batch.push({key:it.key,ticket:j.ticket,code:it.code,date:it.date,records:it.records||[]});
+    }catch(e){ missed++; }                                              /* it stays waiting */
+  }
+  if(!batch.length){ if(missed) throw new Error("the JB Health Worker did not answer. Nothing was saved and the logs are still in Pending: try again later."); return 0; }
+  try{ await dispatchIngest({batch:JSON.stringify(batch)}); }
+  catch(e){
+    for(var k=0;k<batch.length;k++){ try{ await pendPost("/approve-cancel",batch[k].key); }catch(_){} }
+    throw new Error("the ingest robot could not be started ("+e.message+"). Nothing was saved and the logs are still in Pending: try again later.");
+  }
+  batch.forEach(function(b){ holdState(b.key,"ingesting"); });
+  return missed;
+}
+async function onIngestAll(btn){
+  try{ var _a=document.activeElement; if(_a&&_a!==document.body&&_a.blur) _a.blur(); }catch(e){}
+  _pending.forEach(function(it,i){ readEdits(i); });
+  var go=ingestAllPick(_pending); if(!go.length) return;
+  if(!confirm("Ingest "+go.length+" log"+(go.length===1?"":"s")+" ("+go.map(function(it){ return String(it.code).replace(/^[A-Z]+_/,""); }).join(", ")+")?")) return;
+  var was=btn.textContent; btn.disabled=true; btn.textContent="Starting\u2026";
+  try{
+    var missed=await ingestAll(go);
+    await loadPending();
+    if(missed) alert(missed+" log"+(missed===1?"":"s")+" could not be started and "+(missed===1?"is":"are")+" still waiting.");
+  }catch(e){ btn.disabled=false; btn.textContent=was; alert("Ingest all failed: "+e.message); }
+}
 async function approveItem(it){
   var r=await fetch(WORKER+"/approve",{method:"POST",
     headers:{"content-type":"application/json","x-jb-admin":adminTok()},body:JSON.stringify({key:it.key})});
@@ -3489,7 +3548,8 @@ function renderPending(items){
   var total=needsYou(_pending)+_intakes.length;
   updatePendingBadge(total); osBadge(total);
   if(!_pending.length){ box.innerHTML='<div class="note">No pending logs.</div>'; return; }
-  box.innerHTML=_pending.map(function(it,i){
+  var nAll=ingestAllPick(_pending).length, nReady=readyLogs(_pending).length;
+  box.innerHTML=(nReady>1?('<div class="actbar" style="padding:0 0 12px"><button class="primary" id="ingestAllBtn" style="flex:1" onclick="onIngestAll(this)">Ingest all ('+nAll+(nReady>nAll?(' of '+nReady):'')+')</button></div>'):'')+_pending.map(function(it,i){
     var who=esc(rosterName(it.code))+' <span style="opacity:.5;font-weight:500">('+esc(it.code)+')</span>';
     var lines=(it.records||[]).map(function(r){
       var dd=r.distance||r.reps||"";
